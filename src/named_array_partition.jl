@@ -61,16 +61,11 @@ function Base.similar(A::NamedArrayPartition)
     )
 end
 
-# return NamedArrayPartition when the requested dims still match the partition layout;
-# otherwise fall back to the plain backing array of the correct size. ArrayPartition's
-# own `similar(A, dims)` already does this degradation (it returns a Vector when
-# `dims != size(A)`), and we simply propagate that result instead of trying to
-# wrap a non-ArrayPartition in a NamedArrayPartition (which would hit the inner
-# constructor signature `NamedArrayPartition(::A<:ArrayPartition, ::NamedTuple)`).
+# A resized allocation can inherit an inner ArrayPartition from the first component.
+# Only matching dimensions preserve the outer partition layout and its names.
 function Base.similar(A::NamedArrayPartition, dims::NTuple{N, Int}) where {N}
-    inner = similar(getfield(A, :array_partition), dims)
-    inner isa ArrayPartition || return inner
-    return NamedArrayPartition(inner, getfield(A, :names_to_indices))
+    dims == size(A) && return similar(A)
+    return similar(ArrayPartition(A), dims)
 end
 
 # similar array partition of common type
@@ -81,9 +76,8 @@ end
 end
 
 function Base.similar(A::NamedArrayPartition, ::Type{T}, dims::NTuple{N, Int}) where {T, N}
-    inner = similar(getfield(A, :array_partition), T, dims)
-    inner isa ArrayPartition || return inner
-    return NamedArrayPartition(inner, getfield(A, :names_to_indices))
+    dims == size(A) && return similar(A, T)
+    return similar(ArrayPartition(A), T, dims)
 end
 
 # similar array partition with different types
