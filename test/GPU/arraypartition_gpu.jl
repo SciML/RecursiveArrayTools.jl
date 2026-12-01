@@ -57,9 +57,17 @@ x = ArrayPartition((CUDA.zeros(2), CUDA.zeros(2)))
     mixed_norm = norm(ArrayPartition(CuArray([3.0]), BigFloat[4.0]))
     @test mixed_norm isa BigFloat
     @test mixed_norm == BigFloat(5)
+    m = floatmax(Float32)
+    narrow_large = ArrayPartition(CuArray([m, m]), CuArray([1.0]))
+    @test norm(narrow_large, 1) ≈ Float64(2 * BigFloat(m) + 1)
+    @test norm(narrow_large, 3) ≈ Float64(cbrt(2 * BigFloat(m)^3 + 1))
     @test dot(ap, ap) ≈ 20.0f0
     @test dot(ArrayPartition(ap.x[1], Any[], ap.x[2]), ap) ≈ 20.0f0
     @test dot(ap, ArrayPartition(CuArray([1.0f0, 1.0f0, 3.0f0, 3.0f0]))) ≈ 20.0f0
+    @test dot(
+        ArrayPartition(CuArray([-1.0e308]), CuArray([1.0e308, 1.0e308])),
+        ArrayPartition(CuArray([1.0]), CuArray([1.0, 1.0]))
+    ) == 1.0e308
     @test dot(
         ArrayPartition(CuArray([1.0]), CuArray([typemax(Int), typemax(Int)])),
         ArrayPartition(CuArray([1.0]), CuArray([1, 1]))

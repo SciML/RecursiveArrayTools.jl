@@ -618,24 +618,33 @@ _partition_leaves(x) = (x,)
 _partition_leaves(x::ArrayPartition) =
     mapreduce(_partition_leaves, (a, b) -> (a..., b...), x.x; init = ())
 
-function _partition_norm2_summary(x, ::Type{W}) where {W}
+_partition_pow(v, q) = isone(q) ? v : q == 2 ? abs2(v) : v^q
+_partition_root(v, q) = isone(q) ? v : q == 2 ? sqrt(v) : v^inv(q)
+
+# Each leaf is summarized as `(scale, sum((abs(v) / scale)^p))` in a type its storage
+# supports, so a narrow leaf cannot overflow before the host combines the summaries.
+function _partition_norm_summary(x, ::Type{W}, p) where {W}
+    S = real(W)
     magnitude(v) = abs(convert(W, v))
-    scale = mapreduce(magnitude, max, x; init = zero(real(W)))
-    (iszero(scale) || !isfinite(scale)) && return (scale, zero(scale))
-    squares = mapreduce(v -> abs2(magnitude(v) / scale), +, x; init = zero(scale))
-    return (scale, squares)
+    pick = p > 0 ? max : min
+    scale = mapreduce(magnitude, pick, x; init = p > 0 ? zero(S) : S(Inf))
+    (iszero(scale) || !isfinite(scale) || isinf(p)) && return (scale, zero(scale))
+    q = convert(S, p)
+    sums = mapreduce(v -> _partition_pow(magnitude(v) / scale, q), +, x; init = zero(scale))
+    return (scale, sums)
 end
 
-function _partition_norm2(parts, ::Type{R}) where {R}
+function _partition_norm(parts, p, ::Type{R}) where {R}
     summaries = map(parts) do x
         W = promote_type(_is_gpu_partition(x) ? Float32 : Float64, float(eltype(x)))
-        return _partition_norm2_summary(x, W)
+        return _partition_norm_summary(x, W, p)
     end
     W = promote_type(map(s -> typeof(first(s)), summaries)...)
-    scale = mapreduce(s -> convert(W, first(s)), max, summaries)
-    (iszero(scale) || !isfinite(scale)) && return convert(R, scale)
-    squares = sum(s -> last(s) * abs2(first(s) / scale), summaries)
-    return convert(R, scale * sqrt(squares))
+    scale = mapreduce(s -> convert(W, first(s)), p > 0 ? max : min, summaries)
+    (iszero(scale) || !isfinite(scale) || isinf(p)) && return convert(R, scale)
+    q = convert(W, p)
+    sums = sum(s -> last(s) * _partition_pow(first(s) / scale, q), summaries)
+    return convert(R, scale * _partition_root(sums, q))
 end
 
 function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
@@ -643,34 +652,12 @@ function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
     isempty(parts) && return float(norm(zero(eltype(A))))
 
     types = map(eltype, parts)
-    if p == 0 || 0 < abs(p) < 1 ||
+    if !(p >= 1 || p < -1) ||
             !all(T -> isconcretetype(T) && T <: PartitionNormNumber, types)
         host = any(_is_gpu_partition, parts) ? _host_partition(A) : A
         return invoke(norm, Tuple{Any, Real}, host, p)
     end
-    T = promote_type(map(float, types)...)
-    R = real(T)
-    p == 2 && return _partition_norm2(parts, R)
-
-    norms = map(parts) do x
-        W = promote_type(Float32, _is_gpu_partition(x) ? float(eltype(x)) : T)
-        values = eltype(x) === W ? x : W.(x)
-        return norm(values, p)
-    end
-    result = if p == 1
-        sum(norms)
-    elseif p == Inf
-        maximum(norms)
-    elseif p == -Inf
-        minimum(norms)
-    elseif p > 1 || p < -1
-        scale = p > 1 ? maximum(norms) : minimum(norms)
-        (iszero(scale) || !isfinite(scale)) ? scale :
-            scale * sum((x / scale)^p for x in norms)^inv(p)
-    else
-        sum(x^p for x in norms)^inv(p)
-    end
-    return convert(R, result)
+    return _partition_norm(parts, p, real(promote_type(map(float, types)...)))
 end
 
 function LinearAlgebra.dot(A::ArrayPartition{T}, B::ArrayPartition) where {T}
@@ -697,7 +684,8 @@ function LinearAlgebra.dot(A::ArrayPartition{T}, B::ArrayPartition) where {T}
                     y isa typeof(x) && length(x) == length(y)
             end
         )
-        return mapreduce(((x, y),) -> dot(vec(x), vec(y)), +, zip(a, b))
+        result = mapreduce(((x, y),) -> dot(vec(x), vec(y)), +, zip(a, b))
+        isfinite(result) && return result
     end
 
     return invoke(dot, Tuple{AbstractArray, AbstractArray}, _host_partition(A), _host_partition(B))
@@ -886,7 +874,3 @@ A == ArrayPartition([1, 2], [3.0, 4.0])
 ```
 """
 struct AP end
-
-# Optimized direct any/all methods for ArrayPartition live in
-# RecursiveArrayToolsArrayPartitionAnyAll. The base package specializes Base's
-# full-reduction hooks above so GPU partitions do not require scalar indexing.

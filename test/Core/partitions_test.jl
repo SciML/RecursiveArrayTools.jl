@@ -196,6 +196,7 @@ end
     mixed = ArrayPartition(Float16[1], [1.0])
     @test norm(mixed, 0) === Float16(2)
     @test norm(mixed, 0.5) === Float16(4)
+    @test norm(mixed, -1) === Float16(0.5)
     @test norm(ArrayPartition(Float16[60000, 60000], [1.0])) ≈ hypot(60000.0, 60000.0, 1.0)
     mixed_norm_allocations(500)
     @test mixed_norm_allocations(500_000) <= mixed_norm_allocations(500)
