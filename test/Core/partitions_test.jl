@@ -167,10 +167,18 @@ end
 @inferred y + y
 @inferred y - y
 
-function mixed_norm_allocations(n)
-    ap = ArrayPartition(ones(Int, n), ones(Float64, n))
+function norm_allocations(ap)
     norm(ap)
     return @allocated norm(ap)
+end
+
+@testset "CPU norm inference and allocation" begin
+    homogeneous = ArrayPartition([3.0], [4.0])
+    mixed = ArrayPartition(Float32[3], [4.0])
+    @test (@inferred norm(homogeneous)) === 5.0
+    @test (@inferred norm(mixed)) === 5.0
+    @test norm_allocations(homogeneous) == 0
+    @test norm_allocations(mixed) == 0
 end
 
 @testset "Partition-wise Vector, norm, and dot" begin
@@ -188,6 +196,9 @@ end
     end
     @test norm(ArrayPartition([1 2], [3.0 4.0])) ≈ sqrt(30.0)
     @test norm(ArrayPartition(Float64[], Float64[])) == 0.0
+    @test norm(ArrayPartition(Float64[], Float32[3, 4])) === 5.0
+    @test norm(ArrayPartition(Float64[], [3.0, 4.0]), -2) ≈ 2.4
+    @test norm(ArrayPartition(Any[], [3.0, 4.0])) === 5.0
     @test norm(ArrayPartition(Float16[1], [1.0e8]), 3) ≈ 1.0e8
     @test norm(ArrayPartition(Float64[], [3.0, 4.0]), -0.5) ≈ 0.86156123669389
     @test isnan(norm(ArrayPartition([Inf], [NaN])))
@@ -198,8 +209,9 @@ end
     @test norm(mixed, 0.5) === Float16(4)
     @test norm(mixed, -1) === Float16(0.5)
     @test norm(ArrayPartition(Float16[60000, 60000], [1.0])) ≈ hypot(60000.0, 60000.0, 1.0)
-    mixed_norm_allocations(500)
-    @test mixed_norm_allocations(500_000) <= mixed_norm_allocations(500)
+    small = ArrayPartition(ones(Int, 500), ones(500))
+    large = ArrayPartition(ones(Int, 500_000), ones(500_000))
+    @test norm_allocations(large) <= norm_allocations(small)
 
     @test dot(ap, ap) == 30.0
     @test dot(
@@ -267,6 +279,22 @@ recursivecopy!(dest_ap, src_ap)
 @test which(all, Tuple{Function, ArrayPartition}).module === Base
 @test any(AP[[false], [true]]; dims = 1) == [true]
 @test all(identity, AP[[false], [true]]; dims = 1) == [false]
+
+@testset "Dimensional reductions with scalar blocks" begin
+    for parts in ((false, [true, false]), ([true, false], false))
+        ap = ArrayPartition(parts...)
+        flat = Vector(ap)
+        @test any(identity, ap; dims = 1) == Bool[1]
+        @test mapreduce(identity, |, ap; dims = 1) == Bool[1]
+        @test all(ap; dims = 1) == Bool[0]
+        @test any(ap; dims = 2) isa Vector{Bool}
+        @test any(ap; dims = 2) == flat
+        @test all(identity, ap; dims = 2) == flat
+        @test mapreduce(identity, |, ap; dims = 2) == flat
+    end
+    mixed = ArrayPartition(3.0f0, [4.0])
+    @test mapreduce(x -> x isa Float32, |, mixed; dims = 2) == Bool[1, 0]
+end
 
 # Correctness tests, including Base's three-valued missing semantics.
 @test !any(isnan, AP[[1, 2], [3.0, 4.0]])

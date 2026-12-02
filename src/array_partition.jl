@@ -231,7 +231,9 @@ end
         f, op, A::ArrayPartition; dims = :, init = Base._InitialValue()
     )
     if dims !== (:)
-        return invoke(mapreduce, Tuple{Any, Any, AbstractArray}, f, op, A; dims, init)
+        parts = map(_host_partition, _partition_leaves(A))
+        # Collect with a joined element type to preserve the values passed to f.
+        return mapreduce(f, op, collect(Chain(parts)); dims, init)
     end
     return if init isa Base._InitialValue
         _mapreduce_impl(f, op, A)
@@ -627,7 +629,9 @@ function _partition_norm_summary(x, ::Type{W}, p) where {W}
     S = real(W)
     magnitude(v) = abs(convert(W, v))
     pick = p > 0 ? max : min
-    scale = mapreduce(magnitude, pick, x; init = p > 0 ? zero(S) : S(Inf))
+    identity = p > 0 ? zero(S) : S(Inf)
+    isempty(x) && return (identity, zero(S))
+    scale = mapreduce(magnitude, pick, x; init = identity)
     (iszero(scale) || !isfinite(scale) || isinf(p)) && return (scale, zero(scale))
     q = convert(S, p)
     sums = mapreduce(v -> _partition_pow(magnitude(v) / scale, q), +, x; init = zero(scale))
@@ -638,39 +642,58 @@ _partition_leaf_worktype(x) =
     promote_type(_is_gpu_partition(x) ? Float32 : Float64, float(eltype(x)))
 
 function _partition_norm_abs_sum(x, ::Type{W}) where {W}
-    return mapreduce(v -> abs(convert(W, v)), +, x; init = zero(real(W)))
+    init = zero(real(W))
+    isempty(x) && return init
+    return mapreduce(v -> abs(convert(W, v)), +, x; init)
 end
 
-function _partition_norm(parts, p, ::Type{R}) where {R}
+_partition_norm_sum(partials, ::Type{W}) where {W} = sum(s -> convert(W, s), partials)
+
+function _partition_norm_combine(summaries, p, ::Type{W}) where {W}
+    scale = mapreduce(s -> convert(W, first(s)), p > 0 ? max : min, summaries)
+    (iszero(scale) || !isfinite(scale) || isinf(p)) && return scale
+    q = convert(W, p)
+    sums = sum(s -> last(s) * _partition_pow(first(s) / scale, q), summaries)
+    return scale * _partition_root(sums, q)
+end
+
+function _partition_norm(parts, p)
+    R = real(promote_type(map(x -> float(eltype(x)), parts)...))
     if isone(p)
         partials = map(x -> _partition_norm_abs_sum(x, _partition_leaf_worktype(x)), parts)
         if all(isfinite, partials)
             W = promote_type(map(typeof, partials)...)
-            return convert(R, sum(s -> convert(W, s), partials))
+            return convert(R, _partition_norm_sum(partials, W))
         end
     end
     summaries = map(parts) do x
         return _partition_norm_summary(x, _partition_leaf_worktype(x), p)
     end
     W = promote_type(map(s -> typeof(first(s)), summaries)...)
-    scale = mapreduce(s -> convert(W, first(s)), p > 0 ? max : min, summaries)
-    (iszero(scale) || !isfinite(scale) || isinf(p)) && return convert(R, scale)
-    q = convert(W, p)
-    sums = sum(s -> last(s) * _partition_pow(first(s) / scale, q), summaries)
-    return convert(R, scale * _partition_root(sums, q))
+    return convert(R, _partition_norm_combine(summaries, p, W))
+end
+
+function _partition_norm_supported(parts)
+    return all(parts) do x
+        T = eltype(x)
+        isconcretetype(T) && T <: PartitionNormNumber
+    end
 end
 
 function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
-    parts = filter(!isempty, _partition_leaves(A))
-    isempty(parts) && return float(norm(zero(eltype(A))))
-
-    types = map(eltype, parts)
-    if !(p isa Union{PartitionNormReal, Irrational}) || !(p >= 1 || p < -1) ||
-            !all(T -> isconcretetype(T) && T <: PartitionNormNumber, types)
-        host = any(_is_gpu_partition, parts) ? _host_partition(A) : A
-        return invoke(norm, Tuple{Any, Real}, host, p)
+    isempty(A) && return float(norm(zero(eltype(A))))
+    if p isa Union{PartitionNormReal, Irrational} && (p >= 1 || p < -1)
+        parts = _partition_leaves(A)
+        if _partition_norm_supported(parts)
+            return _partition_norm(parts, p)
+        end
+        nonempty = filter(!isempty, parts)
+        if _partition_norm_supported(nonempty)
+            return _partition_norm(nonempty, p)
+        end
     end
-    return _partition_norm(parts, p, real(promote_type(map(float, types)...)))
+    host = _is_gpu_partition(A) ? _host_partition(A) : A
+    return invoke(norm, Tuple{Any, Real}, host, p)
 end
 
 function LinearAlgebra.dot(A::ArrayPartition{T}, B::ArrayPartition) where {T}
