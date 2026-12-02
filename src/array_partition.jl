@@ -654,6 +654,10 @@ end
 
 function _partition_norm(parts, p)
     R = real(promote_type(map(x -> float(eltype(x)), parts)...))
+    return _partition_norm(parts, p, R)
+end
+
+function _partition_norm(parts, p, ::Type{R}) where {R}
     worktypes = map(x -> promote_type(_partition_leaf_worktype(x), R), parts)
     # GPU backends do not share a common interface for wider arithmetic.
     parts = map(parts, worktypes) do x, W
@@ -699,13 +703,12 @@ _has_empty_norm_leaf(x::ArrayPartition) = any(_has_empty_norm_leaf, x.x)
 Base.@constprop :aggressive @noinline function _cpu_norm_empty_blocks(A, p)
     isempty(A) && return float(norm(zero(eltype(A))))
     parts = _partition_leaves(A)
-    nonempty = ArrayPartition(filter(!isempty, parts))
-    result = invoke(norm, Tuple{Any, Real}, nonempty, p)
-    if (p >= 1 || p < -1) && _partition_norm_supported(parts)
-        R = real(promote_type(map(x -> float(eltype(x)), parts)...))
-        return convert(R, result)::R
+    if p isa Union{PartitionNormReal, Irrational} && (p >= 1 || p < -1) &&
+            _partition_norm_supported(parts)
+        return _partition_norm(parts, p)
     end
-    return result
+    nonempty = ArrayPartition(filter(!isempty, parts))
+    return invoke(norm, Tuple{Any, Real}, nonempty, p)
 end
 
 # LinearAlgebra can start directly in the first block when all blocks are nonempty.
@@ -739,10 +742,20 @@ end
 function LinearAlgebra.norm(A::ArrayPartition)
     _is_gpu_partition(A) && return _gpu_partition_norm(A, 2)
     _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, 2)
-    return invoke(norm, Tuple{Any}, _nonempty_norm_input(A))
+    # Older compilers box elements when iterating across heterogeneous CPU blocks.
+    @static if VERSION < v"1.12"
+        parts = _partition_leaves(A)
+        if _partition_norm_supported(parts) && !all(x -> eltype(x) === eltype(first(parts)), parts)
+            return _partition_norm(parts, 2)
+        end
+        return invoke(norm, Tuple{Any, Real}, _nonempty_norm_input(A), 2)
+    else
+        return invoke(norm, Tuple{Any}, _nonempty_norm_input(A))
+    end
 end
 
-function LinearAlgebra.norm(A::ArrayPartition, p::Real)
+Base.@constprop :aggressive function LinearAlgebra.norm(A::ArrayPartition, p::Real)
+    p == 2 && return norm(A)
     _is_gpu_partition(A) && return _gpu_partition_norm(A, p)
     _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, p)
     return invoke(norm, Tuple{Any, Real}, _nonempty_norm_input(A), p)

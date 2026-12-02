@@ -167,9 +167,11 @@ end
 @inferred y + y
 @inferred y - y
 
-function norm_allocations(ap)
-    norm(ap)
-    return @allocated norm(ap)
+explicit_norm2(ap) = norm(ap, 2)
+
+function norm_allocations(ap, f = norm)
+    f(ap)
+    return @allocated f(ap)
 end
 
 @testset "CPU norm inference and allocation" begin
@@ -177,9 +179,11 @@ end
     mixed = ArrayPartition(Float32[3], [4.0])
     @test (@inferred norm(homogeneous)) === 5.0
     @test (@inferred norm(mixed)) === 5.0
+    @test (@inferred explicit_norm2(mixed)) === 5.0
     @test (@inferred norm(ArrayPartition(Float32[3], Float32[4]))) === 5.0f0
     @test norm_allocations(homogeneous) == 0
     @test norm_allocations(mixed) == 0
+    @test norm_allocations(mixed, explicit_norm2) == 0
     @test norm(ArrayPartition([1.0, 1.0], [3.0])) === sqrt(11.0)
 end
 
@@ -199,6 +203,10 @@ end
     @test norm(ArrayPartition([1 2], [3.0 4.0])) ≈ sqrt(30.0)
     @test norm(ArrayPartition(Float64[], Float64[])) == 0.0
     @test norm(ArrayPartition(Float64[], Float32[3, 4])) === 5.0
+    @test norm(ArrayPartition(Float16[300], [400.0], Float64[]), 2) === 500.0
+    @test norm(ArrayPartition(Float16[40000], Float64[], Float16[40000]), 1) === 80000.0
+    @test norm(ArrayPartition(Float32[1], Float64[], Float32[6.0e-8]), 1) ===
+        1.0 + Float64(Float32(6.0e-8))
     @test norm(ArrayPartition(Float64[], [3.0, 4.0]), -2) ≈ 2.4
     @test norm(ArrayPartition(Any[], [3.0, 4.0])) === 5.0
     @test norm(ArrayPartition(Float16[1], [1.0e8]), 3) ≈ 1.0e8
