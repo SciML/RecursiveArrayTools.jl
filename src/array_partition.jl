@@ -228,20 +228,15 @@ end
     end
 end
 @inline function Base.mapreduce(
-        f, op, A::ArrayPartition; dims = :, init = Base._InitialValue()
+        f, op, A::ArrayPartition;
+        init = Base._InitialValue(), kwargs...
     )
-    if dims !== (:)
-        parts = map(_host_partition, _partition_leaves(A))
-        # Collect with a joined element type to preserve the values passed to f.
-        return mapreduce(f, op, collect(Chain(parts)); dims, init)
-    end
     return if init isa Base._InitialValue
         _mapreduce_impl(f, op, A)
     else
         _mapreduce_impl_init(f, op, A, init)
     end
 end
-
 Base.filter(f, A::ArrayPartition) = ArrayPartition(map(x -> filter(f, x), A.x))
 
 for type in [AbstractArray, PermutedDimsArray]
@@ -659,16 +654,19 @@ end
 
 function _partition_norm(parts, p)
     R = real(promote_type(map(x -> float(eltype(x)), parts)...))
+    worktypes = map(x -> promote_type(_partition_leaf_worktype(x), R), parts)
+    # GPU backends do not share a common interface for wider arithmetic.
+    parts = map(parts, worktypes) do x, W
+        return W === _partition_leaf_worktype(x) ? x : _host_partition(x)
+    end
     if isone(p)
-        partials = map(x -> _partition_norm_abs_sum(x, _partition_leaf_worktype(x)), parts)
+        partials = map((x, W) -> _partition_norm_abs_sum(x, W), parts, worktypes)
         if all(isfinite, partials)
             W = promote_type(map(typeof, partials)...)
             return convert(R, _partition_norm_sum(partials, W))
         end
     end
-    summaries = map(parts) do x
-        return _partition_norm_summary(x, _partition_leaf_worktype(x), p)
-    end
+    summaries = map((x, W) -> _partition_norm_summary(x, W, p), parts, worktypes)
     W = promote_type(map(s -> typeof(first(s)), summaries)...)
     return convert(R, _partition_norm_combine(summaries, p, W))
 end
@@ -680,7 +678,7 @@ function _partition_norm_supported(parts)
     end
 end
 
-function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
+function _gpu_partition_norm(A, p)
     isempty(A) && return float(norm(zero(eltype(A))))
     if p isa Union{PartitionNormReal, Irrational} && (p >= 1 || p < -1)
         parts = _partition_leaves(A)
@@ -692,8 +690,62 @@ function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
             return _partition_norm(nonempty, p)
         end
     end
-    host = _is_gpu_partition(A) ? _host_partition(A) : A
-    return invoke(norm, Tuple{Any, Real}, host, p)
+    return invoke(norm, Tuple{Any, Real}, _host_partition(A), p)
+end
+
+_has_empty_norm_leaf(x) = isempty(x)
+_has_empty_norm_leaf(x::ArrayPartition) = any(_has_empty_norm_leaf, x.x)
+
+Base.@constprop :aggressive @noinline function _cpu_norm_empty_blocks(A, p)
+    isempty(A) && return float(norm(zero(eltype(A))))
+    parts = _partition_leaves(A)
+    nonempty = ArrayPartition(filter(!isempty, parts))
+    result = invoke(norm, Tuple{Any, Real}, nonempty, p)
+    if (p >= 1 || p < -1) && _partition_norm_supported(parts)
+        R = real(promote_type(map(x -> float(eltype(x)), parts)...))
+        return convert(R, result)::R
+    end
+    return result
+end
+
+# LinearAlgebra can start directly in the first block when all blocks are nonempty.
+struct NonemptyPartitionNormInput{A <: ArrayPartition}
+    partition::A
+end
+
+Base.length(A::NonemptyPartitionNormInput) = length(A.partition)
+Base.isempty(::NonemptyPartitionNormInput) = false
+Base.eltype(A::NonemptyPartitionNormInput) = eltype(A.partition)
+Base.mapreduce(f, op, A::NonemptyPartitionNormInput) = mapreduce(f, op, A.partition)
+
+function Base.iterate(A::NonemptyPartitionNormInput)
+    value, state = iterate(first(A.partition.x))::Tuple
+    return value, (1, state)
+end
+
+Base.iterate(A::NonemptyPartitionNormInput, state) = iterate(A.partition, state)
+
+_nonempty_norm_input(A) = A
+function _nonempty_norm_input(
+        A::ArrayPartition{
+            <:Any, <:Tuple{
+                Array{<:Union{Float32, Float64}}, Vararg{Array{<:Union{Float32, Float64}}},
+            },
+        }
+    )
+    return NonemptyPartitionNormInput(A)
+end
+
+function LinearAlgebra.norm(A::ArrayPartition)
+    _is_gpu_partition(A) && return _gpu_partition_norm(A, 2)
+    _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, 2)
+    return invoke(norm, Tuple{Any}, _nonempty_norm_input(A))
+end
+
+function LinearAlgebra.norm(A::ArrayPartition, p::Real)
+    _is_gpu_partition(A) && return _gpu_partition_norm(A, p)
+    _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, p)
+    return invoke(norm, Tuple{Any, Real}, _nonempty_norm_input(A), p)
 end
 
 function LinearAlgebra.dot(A::ArrayPartition{T}, B::ArrayPartition) where {T}

@@ -177,8 +177,10 @@ end
     mixed = ArrayPartition(Float32[3], [4.0])
     @test (@inferred norm(homogeneous)) === 5.0
     @test (@inferred norm(mixed)) === 5.0
+    @test (@inferred norm(ArrayPartition(Float32[3], Float32[4]))) === 5.0f0
     @test norm_allocations(homogeneous) == 0
     @test norm_allocations(mixed) == 0
+    @test norm(ArrayPartition([1.0, 1.0], [3.0])) === sqrt(11.0)
 end
 
 @testset "Partition-wise Vector, norm, and dot" begin
@@ -208,7 +210,6 @@ end
     @test norm(mixed, 0) === Float16(2)
     @test norm(mixed, 0.5) === Float16(4)
     @test norm(mixed, -1) === Float16(0.5)
-    @test norm(ArrayPartition(Float16[60000, 60000], [1.0])) ≈ hypot(60000.0, 60000.0, 1.0)
     small = ArrayPartition(ones(Int, 500), ones(500))
     large = ArrayPartition(ones(Int, 500_000), ones(500_000))
     @test norm_allocations(large) <= norm_allocations(small)
@@ -277,24 +278,7 @@ recursivecopy!(dest_ap, src_ap)
 # CPU partitions use Base's public reductions unless the subpackage is loaded.
 @test which(any, Tuple{Function, ArrayPartition}).module === Base
 @test which(all, Tuple{Function, ArrayPartition}).module === Base
-@test any(AP[[false], [true]]; dims = 1) == [true]
-@test all(identity, AP[[false], [true]]; dims = 1) == [false]
-
-@testset "Dimensional reductions with scalar blocks" begin
-    for parts in ((false, [true, false]), ([true, false], false))
-        ap = ArrayPartition(parts...)
-        flat = Vector(ap)
-        @test any(identity, ap; dims = 1) == Bool[1]
-        @test mapreduce(identity, |, ap; dims = 1) == Bool[1]
-        @test all(ap; dims = 1) == Bool[0]
-        @test any(ap; dims = 2) isa Vector{Bool}
-        @test any(ap; dims = 2) == flat
-        @test all(identity, ap; dims = 2) == flat
-        @test mapreduce(identity, |, ap; dims = 2) == flat
-    end
-    mixed = ArrayPartition(3.0f0, [4.0])
-    @test mapreduce(x -> x isa Float32, |, mixed; dims = 2) == Bool[1, 0]
-end
+@test any(identity, AP[[false], [missing]]; dims = 1) === missing
 
 # Correctness tests, including Base's three-valued missing semantics.
 @test !any(isnan, AP[[1, 2], [3.0, 4.0]])

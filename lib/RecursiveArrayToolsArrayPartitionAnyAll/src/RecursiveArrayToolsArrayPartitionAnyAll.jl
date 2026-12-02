@@ -17,12 +17,9 @@ using RecursiveArrayTools: ArrayPartition
 
 for op in (:any, :all)
     @eval begin
-        function Base.$op(f::Function, A::ArrayPartition; dims = :)
-            dims === (:) && return $op(x -> $op(f, x), A.x)
-            return $op(Vector(map(f, A)); dims)
-        end
-        Base.$op(f, A::ArrayPartition; dims = :) = $op(x -> f(x), A; dims)
-        Base.$op(A::ArrayPartition; dims = :) = $op(identity, A; dims)
+        Base.$op(f::Function, A::ArrayPartition) = $op(x -> $op(f, x), A.x)
+        Base.$op(f, A::ArrayPartition) = $op(x -> f(x), A)
+        Base.$op(A::ArrayPartition) = $op(identity, A)
     end
 end
 

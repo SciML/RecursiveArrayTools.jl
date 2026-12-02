@@ -1,7 +1,7 @@
 module RecursiveArrayToolsGPUArraysExt
 
-using GPUArrays: AnyGPUArray
-using RecursiveArrayTools: ArrayPartition, _host_partition
+using GPUArraysCore: AnyGPUArray
+using RecursiveArrayTools: ArrayPartition
 
 const GPUArrayPartition = ArrayPartition{<:Any, <:Tuple{AnyGPUArray, Vararg{AnyGPUArray}}}
 
@@ -9,7 +9,7 @@ for op in (:any, :all)
     @eval begin
         function Base.$op(f::Function, A::GPUArrayPartition; dims = :)
             dims === (:) && return $op(x -> $op(f, x), A.x)
-            return invoke($op, Tuple{Function, AbstractArray}, f, _host_partition(A); dims)
+            return invoke($op, Tuple{Function, AbstractArray}, f, A; dims)
         end
         Base.$op(f, A::GPUArrayPartition; dims = :) = $op(x -> f(x), A; dims)
         Base.$op(A::GPUArrayPartition; dims = :) = $op(identity, A; dims)

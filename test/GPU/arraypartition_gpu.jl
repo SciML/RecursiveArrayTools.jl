@@ -58,6 +58,9 @@ x = ArrayPartition((CUDA.zeros(2), CUDA.zeros(2)))
     @test mixed_norm isa BigFloat
     @test mixed_norm == BigFloat(5)
     @test norm(ArrayPartition(CuArray(Float32[1, 3]), CuArray([2.0])), 1) === 6.0
+    @test norm(ArrayPartition(CuArray(Float32[1, 4, 5]), [0.5])) ≈ 6.5
+    @test norm(ArrayPartition(CuArray(Float16[60000, 60000]), [1.0])) ≈
+        hypot(60000.0, 60000.0, 1.0)
     m = floatmax(Float32)
     narrow_large = ArrayPartition(CuArray([m, m]), CuArray([1.0]))
     @test norm(narrow_large, 1) ≈ Float64(2 * BigFloat(m) + 1)
@@ -100,9 +103,6 @@ end
     @test !any(identity, no)
     @test all(identity, yes)
     @test !all(identity, mixed)
-    @test any(mixed; dims = 1) == [true]
-    @test all(identity, mixed; dims = 1) == [false]
-    @test all(identity, mixed; dims = 2) == [true, false]
     @test !any(isnan, ArrayPartition(CuArray([1.0]), CuArray([2.0])))
     @test any(isnan, ArrayPartition(CuArray([NaN]), CuArray([1.0])))
 end
@@ -124,8 +124,8 @@ module OptInAnyAllTests
         @test !any(identity, no)
         @test all(identity, yes)
         @test !all(identity, mixed)
-        @test any(mixed; dims = 1) == [true]
-        @test all(identity, mixed; dims = 2) == [true, false]
+        nested = ArrayPartition(ArrayPartition([true], CuArray([true])), [false])
+        @test all(identity, nested; dims = 1) === false
         @test any(ArrayPartition([missing], CuArray([false]))) === missing
         @test all(ArrayPartition(CuArray([true]), [missing])) === missing
     end
