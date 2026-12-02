@@ -601,7 +601,7 @@ end
 
 ## Linear Algebra
 
-const PartitionNormReal = Union{Integer, Rational, AbstractFloat}
+const PartitionNormReal = Union{Integer, Rational, Float16, Float32, Float64, BigFloat}
 const PartitionNormNumber = Union{PartitionNormReal, Complex{<:PartitionNormReal}}
 
 _is_gpu_partition(x) = x isa GPUArraysCore.AnyGPUArray
@@ -634,10 +634,23 @@ function _partition_norm_summary(x, ::Type{W}, p) where {W}
     return (scale, sums)
 end
 
+_partition_leaf_worktype(x) =
+    promote_type(_is_gpu_partition(x) ? Float32 : Float64, float(eltype(x)))
+
+function _partition_norm_abs_sum(x, ::Type{W}) where {W}
+    return mapreduce(v -> abs(convert(W, v)), +, x; init = zero(real(W)))
+end
+
 function _partition_norm(parts, p, ::Type{R}) where {R}
+    if isone(p)
+        partials = map(x -> _partition_norm_abs_sum(x, _partition_leaf_worktype(x)), parts)
+        if all(isfinite, partials)
+            W = promote_type(map(typeof, partials)...)
+            return convert(R, sum(s -> convert(W, s), partials))
+        end
+    end
     summaries = map(parts) do x
-        W = promote_type(_is_gpu_partition(x) ? Float32 : Float64, float(eltype(x)))
-        return _partition_norm_summary(x, W, p)
+        return _partition_norm_summary(x, _partition_leaf_worktype(x), p)
     end
     W = promote_type(map(s -> typeof(first(s)), summaries)...)
     scale = mapreduce(s -> convert(W, first(s)), p > 0 ? max : min, summaries)
@@ -652,7 +665,7 @@ function LinearAlgebra.norm(A::ArrayPartition, p::Real = 2)
     isempty(parts) && return float(norm(zero(eltype(A))))
 
     types = map(eltype, parts)
-    if !(p >= 1 || p < -1) ||
+    if !(p isa Union{PartitionNormReal, Irrational}) || !(p >= 1 || p < -1) ||
             !all(T -> isconcretetype(T) && T <: PartitionNormNumber, types)
         host = any(_is_gpu_partition, parts) ? _host_partition(A) : A
         return invoke(norm, Tuple{Any, Real}, host, p)
