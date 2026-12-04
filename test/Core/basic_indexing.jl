@@ -509,9 +509,17 @@ end
 
 @testset "Scalar-row indexing with integer-valued ranges" begin
     states = [[11, 12], [21, 22], [31, 32], [41, 42]]
-    for X in (VectorOfArray(states), DiffEqArray(states, 1:4)),
-            cols in (LinRange{Int}(1, 4, 4), Base.StepRangeLen{Int}(1.0, 1.0, 4), Base.StepRangeLen(1, 1, 4))
-        @test X[2, cols]::Vector{Int} == [12, 22, 32, 42]
+    for X in (VectorOfArray(states), DiffEqArray(states, 1:4))
+        for cols in (LinRange{Int}(1, 4, 4), Base.StepRangeLen{Int}(1.0, 1.0, 4), Base.StepRangeLen(1, 1, 4))
+            @test X[2, cols]::Vector{Int} == [12, 22, 32, 42]
+        end
+        for cols in (
+                Base.StepRangeLen{Int}(1, UInt(2), 2),
+                StepRange{Int, UInt}(1, UInt(2), 3),
+                StepRange{Int, Rational{Int}}(1, 2 // 1, 3),
+            )
+            @test X[2, cols]::Vector{Int} == [12, 32]
+        end
     end
 end
 
