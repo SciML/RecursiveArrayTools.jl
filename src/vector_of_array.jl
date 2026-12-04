@@ -672,7 +672,6 @@ function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
     dense_cols = col_idxs isa Union{
         Colon, Base.OneTo{Int}, UnitRange{Int}, StepRange{Int, Int},
     } ||
-        (col_idxs isa Base.StepRangeLen{Int} && step(col_idxs) isa Int) ||
         (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
     T = eltype(eltype(A.u))
     return A.u isa Array{<:Array} && dense_cols && all(idx -> idx isa Int, front) &&

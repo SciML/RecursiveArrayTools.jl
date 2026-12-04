@@ -530,6 +530,16 @@ end
     end
 end
 
+@testset "Preserve evaluated column indices" begin
+    states = [[j, -j] for j in 1:2100]
+    cols = Base.StepRangeLen{Int}(Float16(2048), 1, 5)
+    expected = [2048, 2048, 2050, 2052, 2052]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2100))
+        @test A[1, cols] == expected
+        @test A[1, collect(cols)] == expected
+    end
+end
+
 @testset "Scalar-row indexing stacks shaped numeric elements" begin
     states = [[Coefficients((1, 2))], [Coefficients((3, 4))]]
     for X in (VectorOfArray(states), DiffEqArray(states, 1:2))
