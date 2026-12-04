@@ -546,6 +546,15 @@ end
     end
 end
 
+@testset "Scalar-row indexing stacks nested time slices" begin
+    series(v) = DiffEqArray([[[v, v + 1]], [[v + 2, v + 3]]], 1:2)
+    states = [series(1)[:, 1:2], series(5)[:, 1:2]]
+    for a in (VectorOfArray(states), DiffEqArray(states, 1:2)), cols in (:, 1:2)
+        row = a[1, 1, cols]
+        @test row isa Matrix{Int} && row == [1 5; 2 6]
+    end
+end
+
 @testset "getindex O(1) fast path keeps BoundsError/ragged semantics" begin
     # count `size` calls on the inner arrays to check the fast path is O(1)
     # without relying on timing

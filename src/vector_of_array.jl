@@ -675,7 +675,7 @@ function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
         (col_idxs isa Base.StepRangeLen{Int} && step(col_idxs) isa Int) ||
         (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
     T = eltype(eltype(A.u))
-    return A.u isa Array && dense_cols && all(idx -> idx isa Int, front) &&
+    return A.u isa Array{<:Array} && dense_cols && all(idx -> idx isa Int, front) &&
         isconcretetype(T) && T <: Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
 end
 
