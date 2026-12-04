@@ -436,16 +436,25 @@ y = 2 * x
 
     for X in (A, D), cols in (1:0, Int[], falses(n))
         @test same(X[2, cols], Float64[])
+        @test_throws BoundsError X[0, cols]
+        @test_throws BoundsError X[6, cols]
     end
+    @test same(A[Int[]], Float64[])
 
     R = VectorOfArray([[1.0, 2.0], [3.0], [4.0, 5.0, 6.0]])
     @test_throws BoundsError R[2, :]
     @test R[1, 1:3] == [1.0, 3.0, 4.0]
     @test R[1, 1] == 1.0
     @test R[3, 2] == 0.0
+    @test same(R[3, 1:0], Float64[])
+    @test_throws BoundsError R[4, 1:0]
 
     B = VectorOfArray([rand(3, 4) for _ in 1:5])
     @test same(B[1, 2, 1:0], Float64[])
+    @test same(B[12, 1:0], Float64[]) # linear index into the 3×4 inner arrays
+    @test_throws BoundsError B[13, 1:0]
+    @test_throws BoundsError B[4, 1, 1:0]
+    @test_throws BoundsError B[1, 5, 1:0]
     @test B[1, :, 2:3] == stack([B.u[c][1, :] for c in 2:3])
     @test B[:, 2, 2:3] == stack([B.u[c][:, 2] for c in 2:3])
 

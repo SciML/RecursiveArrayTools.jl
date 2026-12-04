@@ -669,6 +669,16 @@ function _is_numeric_row(A::AbstractVectorOfArray, front)
     return all(idx -> idx isa Int, front) && isconcretetype(T) && T <: Number
 end
 
+Base.@propagate_inbounds function _numeric_row(A::AbstractVectorOfArray, front, col_idxs)
+    cols = col_idxs isa Colon ? vec(A.u) : view(A.u, col_idxs)
+    # `u[front...]` checks `front` unless there are no columns to index.
+    @boundscheck if isempty(cols) && !isempty(front)
+        row_inds = LinearIndices(Base.front(axes(A)))
+        checkbounds(Bool, row_inds, front...) || throw(BoundsError(A, (front..., col_idxs)))
+    end
+    return [u[front...] for u in cols]
+end
+
 Base.@propagate_inbounds function _getindex(
         A::AbstractVectorOfArray, ::NotSymbolic,
         I::Union{Int, AbstractArray{Int}, AbstractArray{Bool}, Colon}...
@@ -679,8 +689,7 @@ Base.@propagate_inbounds function _getindex(
     col_idxs = last(I)
     front = Base.front(I)
     if _is_numeric_row(A, front)
-        cols = col_idxs isa Colon ? vec(A.u) : view(A.u, col_idxs)
-        return [u[front...] for u in cols]
+        return _numeric_row(A, front, col_idxs)
     end
     return stack(getindex.(A.u[col_idxs], tuple.(front)...))
 end
@@ -706,8 +715,7 @@ Base.@propagate_inbounds function _getindex(
         # Return as DiffEqArray with sliced time values
         return DiffEqArray(u_slice, A.t[col_idxs], parameter_values(A), symbolic_container(A))
     elseif _is_numeric_row(A, front)
-        cols = col_idxs isa Colon ? vec(A.u) : view(A.u, col_idxs)
-        return [u[front...] for u in cols]
+        return _numeric_row(A, front, col_idxs)
     else
         # Prefix indices are not all Colons or all Ints - do the same as VectorOfArray
         # (stack the results into a higher-dimensional array)
