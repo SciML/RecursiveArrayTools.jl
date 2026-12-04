@@ -660,41 +660,75 @@ Base.@propagate_inbounds function _getindex(
     return result
 end
 
+const _ScalarRowInteger = Union{
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, BigInt,
+}
+const _ScalarRowReal = Union{
+    _ScalarRowInteger, Float16, Float32, Float64, BigFloat, Rational{<:_ScalarRowInteger},
+}
+
+# Custom axes and zero-dimensional selections can materialize differently through broadcast and `stack`.
+function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
+    dense_cols = col_idxs isa Union{
+        Colon, Base.OneTo{Int}, UnitRange{Int}, StepRange{Int, Int},
+    } ||
+        (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
+    T = eltype(eltype(A.u))
+    return A.u isa Array{<:Array} && dense_cols && all(idx -> idx isa Int, front) &&
+        isconcretetype(T) && T <: Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
+end
+
+Base.@propagate_inbounds function _numeric_row(A::AbstractVectorOfArray, front, col_idxs)
+    cols = col_idxs isa Colon ? vec(A.u) : view(A.u, col_idxs)
+    # `u[front...]` checks `front` unless there are no columns to index.
+    @boundscheck if isempty(cols) && !isempty(front)
+        row_inds = LinearIndices(Base.front(axes(A)))
+        checkbounds(Bool, row_inds, front...) || throw(BoundsError(A, (front..., col_idxs)))
+    end
+    return [u[front...] for u in cols]
+end
+
 Base.@propagate_inbounds function _getindex(
         A::AbstractVectorOfArray, ::NotSymbolic,
         I::Union{Int, AbstractArray{Int}, AbstractArray{Bool}, Colon}...
     )
-    return if last(I) isa Int
-        A.u[last(I)][Base.front(I)...]
-    else
-        stack(getindex.(A.u[last(I)], tuple.(Base.front(I))...))
+    if last(I) isa Int
+        return A.u[last(I)][Base.front(I)...]
     end
+    col_idxs = last(I)
+    front = Base.front(I)
+    if _is_numeric_row(A, front, col_idxs)
+        return _numeric_row(A, front, col_idxs)
+    end
+    return stack(getindex.(A.u[col_idxs], tuple.(front)...))
 end
 
 Base.@propagate_inbounds function _getindex(
         A::AbstractDiffEqArray, ::NotSymbolic,
         I::Union{Int, AbstractArray{Int}, AbstractArray{Bool}, Colon}...
     )
-    return if last(I) isa Int
-        A.u[last(I)][Base.front(I)...]
-    else
-        col_idxs = last(I)
-        # Only preserve DiffEqArray type if all prefix indices are Colons (selecting whole inner arrays)
-        if all(idx -> idx isa Colon, Base.front(I))
-            # For Colon, select all columns
-            if col_idxs isa Colon
-                col_idxs = eachindex(A.u)
-            end
-            # For DiffEqArray, we need to preserve the time values and type
-            # Create a vector of sliced arrays instead of stacking into higher-dim array
-            u_slice = [A.u[col][Base.front(I)...] for col in col_idxs]
-            # Return as DiffEqArray with sliced time values
-            return DiffEqArray(u_slice, A.t[col_idxs], parameter_values(A), symbolic_container(A))
-        else
-            # Prefix indices are not all Colons - do the same as VectorOfArray
-            # (stack the results into a higher-dimensional array)
-            return stack(getindex.(A.u[col_idxs], tuple.(Base.front(I))...))
+    if last(I) isa Int
+        return A.u[last(I)][Base.front(I)...]
+    end
+    col_idxs = last(I)
+    front = Base.front(I)
+    # Only preserve DiffEqArray type if all prefix indices are Colons (selecting whole inner arrays)
+    if all(idx -> idx isa Colon, front)
+        # For Colon, select all columns
+        if col_idxs isa Colon
+            col_idxs = eachindex(A.u)
         end
+        # For DiffEqArray, we need to preserve the time values and type
+        # Create a vector of sliced arrays instead of stacking into higher-dim array
+        u_slice = [A.u[col][front...] for col in col_idxs]
+        # Return as DiffEqArray with sliced time values
+        return DiffEqArray(u_slice, A.t[col_idxs], parameter_values(A), symbolic_container(A))
+    elseif _is_numeric_row(A, front, col_idxs)
+        return _numeric_row(A, front, col_idxs)
+    else
+        # Prefix indices are not all Colons or all Ints - do the same as VectorOfArray
+        # (stack the results into a higher-dimensional array)
+        return stack(getindex.(A.u[col_idxs], tuple.(front)...))
     end
 end
 Base.@propagate_inbounds function _getindex(

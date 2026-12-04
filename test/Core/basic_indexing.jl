@@ -22,6 +22,23 @@ Base.size(o::OffsetVec) = size(o.data)
 Base.getindex(o::OffsetVec, i::Int) = o.data[i - o.offset]
 Base.IndexStyle(::Type{<:OffsetVec}) = IndexLinear()
 
+struct Coefficients <: Number
+    values::NTuple{2, Int}
+end
+Base.size(::Coefficients) = (2,)
+Base.length(::Coefficients) = 2
+Base.axes(::Coefficients) = (Base.OneTo(2),)
+Base.IteratorSize(::Type{Coefficients}) = Base.IteratorSize(Vector{Int})
+Base.eltype(::Type{Coefficients}) = Int
+Base.iterate(x::Coefficients, state...) = iterate(x.values, state...)
+
+struct Wrapped <: Number
+    value::Int
+end
+Base.getindex(w::Wrapped) = Wrapped(abs(w.value))
+Base.iterate(w::Wrapped) = (w[], nothing)
+Base.iterate(::Wrapped, ::Nothing) = nothing
+
 # Example Problem
 recs = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
 testa = cat(recs..., dims = 2)
@@ -415,6 +432,138 @@ x = VectorOfArray(StructArray{SVector{1, Float64}}(ntuple(_ -> [1.0, 2.0], 1)))
 y = 2 * x
 @. x = y
 @test all(all.(y .== x))
+
+@testset "A[i, cols] with scalar prefix indices" begin
+    same(x, y) = typeof(x) == typeof(y) && x == y
+
+    n = 1000
+    A = VectorOfArray([rand(5) for _ in 1:n])
+    get_row(A, i) = A[i, :]
+    get_row(A, 2) # compile before measuring
+    @test (@allocated get_row(A, 2)) < 10_000 # n Float64s alone is 8000 bytes
+    @test A[2, :] == [A.u[j][2] for j in 1:n]
+    @test A[1, 1:10] == [A.u[j][1] for j in 1:10]
+
+    t = collect(range(0, 1, length = n))
+    D = DiffEqArray([rand(5) for _ in 1:n], t)
+    get_row(D, 2)
+    @test (@allocated get_row(D, 2)) < 10_000
+    @test D[2, :] == [D.u[j][2] for j in 1:n]
+    @test D[1, 1:10] == [D.u[j][1] for j in 1:10]
+
+    for X in (A, D), cols in (1:0, Int[], falses(n))
+        @test same(X[2, cols], Float64[])
+        @test_throws BoundsError X[0, cols]
+        @test_throws BoundsError X[6, cols]
+    end
+    @test same(A[Int[]], Float64[])
+
+    R = VectorOfArray([[1.0, 2.0], [3.0], [4.0, 5.0, 6.0]])
+    @test_throws BoundsError R[2, :]
+    @test R[1, 1:3] == [1.0, 3.0, 4.0]
+    @test R[1, 1] == 1.0
+    @test R[3, 2] == 0.0
+    @test same(R[3, 1:0], Float64[])
+    @test_throws BoundsError R[4, 1:0]
+
+    B = VectorOfArray([rand(3, 4) for _ in 1:5])
+    @test same(B[1, 2, 1:0], Float64[])
+    @test same(B[12, 1:0], Float64[]) # linear index into the 3×4 inner arrays
+    @test_throws BoundsError B[13, 1:0]
+    @test_throws BoundsError B[4, 1, 1:0]
+    @test_throws BoundsError B[1, 5, 1:0]
+    @test B[1, :, 2:3] == stack([B.u[c][1, :] for c in 2:3])
+    @test B[:, 2, 2:3] == stack([B.u[c][:, 2] for c in 2:3])
+
+    M = VectorOfArray(reshape([[1.0, 2.0] .+ 10j for j in 1:4], 2, 2))
+    @test same(M[2, :], [12.0, 22.0, 32.0, 42.0])
+    @test same(M[2, 2:3], [22.0, 32.0])
+    M3 = VectorOfArray(reshape([[1.0 2.0; 3.0 4.0] .+ 10j for j in 1:8], 2, 2, 2))
+    @test same(M3[1, 2, :], [10j + 2.0 for j in 1:8])
+
+    # Array-valued and abstract element types are still stacked and promoted.
+    S = [[SVector(1.0, 2, 3) .+ j, SVector(4.0, 5, 6) .+ j] for j in 1:3]
+    for X in (
+            VectorOfArray(S), DiffEqArray(S, [0.0, 1, 2]),
+            VectorOfArray([[[1.0, 2], [3.0, 4]] for _ in 1:3]),
+            VectorOfArray([Real[1, 2.0], Real[3.0, 4]]),
+        )
+        @test same(X[2, :], stack(getindex.(X.u, 2)))
+        @test same(X[2, 1:2], stack(getindex.(X.u[1:2], 2)))
+    end
+end
+
+@testset "Scalar-row indexing preserves selector and storage result types" begin
+    states = [[11, 12], [21, 22], [31, 32], [41, 42]]
+    times = 1:4
+    for X in (VectorOfArray(states), DiffEqArray(states, times))
+        row = X[2, fill(2)]
+        @test row isa Vector{Int}
+        @test row == [22]
+
+        row = X[2, SVector(4, 1, 4)]
+        @test row isa MVector{3, Int}
+        @test row == [42, 12, 42]
+    end
+
+    static_states = SVector{4}(states)
+    for X in (VectorOfArray(static_states), DiffEqArray(static_states, times))
+        row = X[2, :]
+        @test row isa MVector{4, Int}
+        @test row == [12, 22, 32, 42]
+    end
+end
+
+@testset "Scalar-row indexing with integer-valued ranges" begin
+    states = [[11, 12], [21, 22], [31, 32], [41, 42]]
+    for X in (VectorOfArray(states), DiffEqArray(states, 1:4))
+        for cols in (LinRange{Int}(1, 4, 4), Base.StepRangeLen{Int}(1.0, 1.0, 4), Base.StepRangeLen(1, 1, 4))
+            @test X[2, cols]::Vector{Int} == [12, 22, 32, 42]
+        end
+        for cols in (
+                Base.StepRangeLen{Int}(1, UInt(2), 2),
+                StepRange{Int, UInt}(1, UInt(2), 3),
+                StepRange{Int, Rational{Int}}(1, 2 // 1, 3),
+            )
+            @test X[2, cols]::Vector{Int} == [12, 32]
+        end
+    end
+end
+
+@testset "Preserve evaluated column indices" begin
+    states = [[j, -j] for j in 1:2100]
+    cols = Base.StepRangeLen{Int}(Float16(2048), 1, 5)
+    expected = [2048, 2048, 2050, 2052, 2052]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2100))
+        @test A[1, cols] == expected
+        @test A[1, collect(cols)] == expected
+    end
+end
+
+@testset "Scalar-row indexing stacks shaped numeric elements" begin
+    states = [[Coefficients((1, 2))], [Coefficients((3, 4))]]
+    for X in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        row = X[1, :]
+        @test row isa Matrix{Int}
+        @test row == [1 3; 2 4]
+    end
+end
+
+@testset "Scalar-row indexing preserves custom numeric iteration" begin
+    states = [[Wrapped(-6)], [Wrapped(3)]]
+    for a in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test map(w -> w.value, a[1, :]) == [6, 3]
+    end
+end
+
+@testset "Scalar-row indexing stacks nested time slices" begin
+    series(v) = DiffEqArray([[[v, v + 1]], [[v + 2, v + 3]]], 1:2)
+    states = [series(1)[:, 1:2], series(5)[:, 1:2]]
+    for a in (VectorOfArray(states), DiffEqArray(states, 1:2)), cols in (:, 1:2)
+        row = a[1, 1, cols]
+        @test row isa Matrix{Int} && row == [1 5; 2 6]
+    end
+end
 
 @testset "getindex O(1) fast path keeps BoundsError/ragged semantics" begin
     # count `size` calls on the inner arrays to check the fast path is O(1)
