@@ -660,13 +660,15 @@ Base.@propagate_inbounds function _getindex(
     return result
 end
 
-# With all-Int `front` and a concrete numeric element type, collecting `u[front...]`
-# over the selected columns matches the `stack` fallback (which throws on an empty
-# selection) without copying `A.u[col_idxs]`. `stack` stacks array-valued elements
-# and promotes abstract element types, so those keep the fallback.
-function _is_numeric_row(A::AbstractVectorOfArray, front)
+# Custom axes and zero-dimensional selections can materialize differently through broadcast and `stack`.
+function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
+    dense_cols = col_idxs isa Union{
+        Colon, Base.OneTo{Int}, UnitRange{Int}, StepRange{Int}, StepRangeLen{Int}, LinRange{Int},
+    } ||
+        (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
     T = eltype(eltype(A.u))
-    return all(idx -> idx isa Int, front) && isconcretetype(T) && T <: Number
+    return A.u isa Array && dense_cols && all(idx -> idx isa Int, front) &&
+        isconcretetype(T) && T <: Number
 end
 
 Base.@propagate_inbounds function _numeric_row(A::AbstractVectorOfArray, front, col_idxs)
@@ -688,7 +690,7 @@ Base.@propagate_inbounds function _getindex(
     end
     col_idxs = last(I)
     front = Base.front(I)
-    if _is_numeric_row(A, front)
+    if _is_numeric_row(A, front, col_idxs)
         return _numeric_row(A, front, col_idxs)
     end
     return stack(getindex.(A.u[col_idxs], tuple.(front)...))
@@ -714,7 +716,7 @@ Base.@propagate_inbounds function _getindex(
         u_slice = [A.u[col][front...] for col in col_idxs]
         # Return as DiffEqArray with sliced time values
         return DiffEqArray(u_slice, A.t[col_idxs], parameter_values(A), symbolic_container(A))
-    elseif _is_numeric_row(A, front)
+    elseif _is_numeric_row(A, front, col_idxs)
         return _numeric_row(A, front, col_idxs)
     else
         # Prefix indices are not all Colons or all Ints - do the same as VectorOfArray

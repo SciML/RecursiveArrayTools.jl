@@ -476,6 +476,27 @@ y = 2 * x
     end
 end
 
+@testset "Scalar-row indexing preserves selector and storage result types" begin
+    states = [[11, 12], [21, 22], [31, 32], [41, 42]]
+    times = 1:4
+    for X in (VectorOfArray(states), DiffEqArray(states, times))
+        row = X[2, fill(2)]
+        @test row isa Vector{Int}
+        @test row == [22]
+
+        row = X[2, SVector(4, 1, 4)]
+        @test row isa MVector{3, Int}
+        @test row == [42, 12, 42]
+    end
+
+    static_states = SVector{4}(states)
+    for X in (VectorOfArray(static_states), DiffEqArray(static_states, times))
+        row = X[2, :]
+        @test row isa MVector{4, Int}
+        @test row == [12, 22, 32, 42]
+    end
+end
+
 @testset "getindex O(1) fast path keeps BoundsError/ragged semantics" begin
     # count `size` calls on the inner arrays to check the fast path is O(1)
     # without relying on timing
