@@ -22,6 +22,16 @@ Base.size(o::OffsetVec) = size(o.data)
 Base.getindex(o::OffsetVec, i::Int) = o.data[i - o.offset]
 Base.IndexStyle(::Type{<:OffsetVec}) = IndexLinear()
 
+struct Coefficients <: Number
+    values::NTuple{2, Int}
+end
+Base.size(::Coefficients) = (2,)
+Base.length(::Coefficients) = 2
+Base.axes(::Coefficients) = (Base.OneTo(2),)
+Base.IteratorSize(::Type{Coefficients}) = Base.IteratorSize(Vector{Int})
+Base.eltype(::Type{Coefficients}) = Int
+Base.iterate(x::Coefficients, state...) = iterate(x.values, state...)
+
 # Example Problem
 recs = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
 testa = cat(recs..., dims = 2)
@@ -494,6 +504,23 @@ end
         row = X[2, :]
         @test row isa MVector{4, Int}
         @test row == [12, 22, 32, 42]
+    end
+end
+
+@testset "Scalar-row indexing with integer-valued ranges" begin
+    states = [[11, 12], [21, 22], [31, 32], [41, 42]]
+    for X in (VectorOfArray(states), DiffEqArray(states, 1:4)),
+            cols in (LinRange{Int}(1, 4, 4), Base.StepRangeLen{Int}(1.0, 1.0, 4), Base.StepRangeLen(1, 1, 4))
+        @test X[2, cols]::Vector{Int} == [12, 22, 32, 42]
+    end
+end
+
+@testset "Scalar-row indexing stacks shaped numeric elements" begin
+    states = [[Coefficients((1, 2))], [Coefficients((3, 4))]]
+    for X in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        row = X[1, :]
+        @test row isa Matrix{Int}
+        @test row == [1 3; 2 4]
     end
 end
 
