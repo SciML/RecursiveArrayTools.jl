@@ -660,6 +660,13 @@ Base.@propagate_inbounds function _getindex(
     return result
 end
 
+const _ScalarRowInteger = Union{
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, BigInt,
+}
+const _ScalarRowReal = Union{
+    _ScalarRowInteger, Float16, Float32, Float64, BigFloat, Rational{<:_ScalarRowInteger},
+}
+
 # Custom axes and zero-dimensional selections can materialize differently through broadcast and `stack`.
 function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
     dense_cols = col_idxs isa Union{
@@ -669,8 +676,7 @@ function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
         (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
     T = eltype(eltype(A.u))
     return A.u isa Array && dense_cols && all(idx -> idx isa Int, front) &&
-        isconcretetype(T) && T <: Number &&
-        Base.IteratorSize(T) === Base.IteratorSize(Int) && eltype(T) === T
+        isconcretetype(T) && T <: Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
 end
 
 Base.@propagate_inbounds function _numeric_row(A::AbstractVectorOfArray, front, col_idxs)

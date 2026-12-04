@@ -32,6 +32,13 @@ Base.IteratorSize(::Type{Coefficients}) = Base.IteratorSize(Vector{Int})
 Base.eltype(::Type{Coefficients}) = Int
 Base.iterate(x::Coefficients, state...) = iterate(x.values, state...)
 
+struct Wrapped <: Number
+    value::Int
+end
+Base.getindex(w::Wrapped) = Wrapped(abs(w.value))
+Base.iterate(w::Wrapped) = (w[], nothing)
+Base.iterate(::Wrapped, ::Nothing) = nothing
+
 # Example Problem
 recs = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
 testa = cat(recs..., dims = 2)
@@ -529,6 +536,13 @@ end
         row = X[1, :]
         @test row isa Matrix{Int}
         @test row == [1 3; 2 4]
+    end
+end
+
+@testset "Scalar-row indexing preserves custom numeric iteration" begin
+    states = [[Wrapped(-6)], [Wrapped(3)]]
+    for a in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test map(w -> w.value, a[1, :]) == [6, 3]
     end
 end
 
