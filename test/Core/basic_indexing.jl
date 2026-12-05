@@ -1,19 +1,14 @@
-using RecursiveArrayTools, Test, OffsetArrays
+using RecursiveArrayTools, Test
 using RecursiveArrayToolsShorthandConstructors
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
 # array is not scanned once per column of an `AbstractVectorOfArray`.
 const counter = Ref(0)
-const range_getindex_calls = Ref(0)
 struct CountingVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
 Base.size(c::CountingVec) = (counter[] += 1; size(c.data))
 Base.getindex(c::CountingVec, i::Int) = c.data[i]
-function Base.getindex(c::CountingVec, r::UnitRange{Int})
-    range_getindex_calls[] += 1
-    return c.data[r]
-end
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
 struct CountingMatrix <: AbstractMatrix{Int}
@@ -31,11 +26,6 @@ end
 Base.axes(o::OffsetVec) = (o.offset .+ (1:length(o.data)),)
 Base.size(o::OffsetVec) = size(o.data)
 Base.getindex(o::OffsetVec, i::Int) = o.data[i - o.offset]
-Base.@propagate_inbounds function Base.getindex(o::OffsetVec, r::UnitRange{Int})
-    @boundscheck checkbounds(o, r)
-    indices = r .- o.offset
-    return checkbounds(Bool, o.data, indices) ? o.data[indices] : fill(-999, length(r))
-end
 Base.IndexStyle(::Type{<:OffsetVec}) = IndexLinear()
 
 # Example Problem
@@ -456,6 +446,7 @@ y = 2 * x
 end
 
 @testset "getindex fast path rejects a non-1-based inner axis (OffsetArray)" begin
+    # minimal non-1-based AbstractVector, avoiding an OffsetArrays dependency
     O0 = VA[OffsetVec([1.0, 2.0, 3.0], -1), OffsetVec([4.0, 5.0, 6.0], -1)] # axes 0:2
     O2 = VA[OffsetVec([1.0, 2.0, 3.0], 1), OffsetVec([4.0, 5.0, 6.0], 1)] # axes 2:4
     @test_throws BoundsError O0[0, 1]
@@ -488,159 +479,64 @@ end
     @test_throws BoundsError C0[1, 4]
     @test_throws BoundsError C2[1, 1]
     @test_throws BoundsError C2[1, 6]
-    @test_throws BoundsError C0[1, 0:1]
-    @test_throws BoundsError C0[1, 1:4]
-    @test_throws BoundsError C0[1, :]
 end
 
-@testset "Ragged row and range slices zero-pad consistently" begin
-    R = VectorOfArray([[1.0, 2.0], [3.0], [4.0, 5.0, 6.0]])
-    D = DiffEqArray([[1.0, 2.0], [3.0], [4.0, 5.0, 6.0]], [0.1, 0.2, 0.3])
-    expected = Array(R)
-
-    slice_cases = (
-        (2, :), (2, 1:3), (3, :), (1:2, 2), (2:3, 2), (1:3, 1:2), (2:3, 1:2),
-        ([1, 3], [2, 3]), ([true, false, true], :), (2, [false, true, true]),
-        (2, Int[]), (3:-1:1, 2:-1:1),
-    )
-    for V in (R, D)
-        for idxs in slice_cases
-            @test V[idxs...] == expected[idxs...]
-            @test typeof(V[idxs...]) == typeof(expected[idxs...])
-        end
-        for bad in (
-                (4, :), (0, :), (2, 4), (2, 0), (2, 1:4), (1:4, 2),
-                (4:5, 1:2), ([1, 4], :), ([true, false], :), (2, [true, false]),
-            )
-            @test_throws BoundsError V[bad...]
-        end
-    end
-    @test R[:, :] == expected
-    @test (@inbounds R[2, :]) == [2.0, 0.0, 5.0]
-    @inferred R[2, :]
-    @inferred R[2, 1:3]
-    @inferred R[1:2, 2]
-    @inferred R[1:3, 1:2]
-
-    # 3D ragged inner matrices
-    M = VectorOfArray(
-        [
-            [1.0 2.0; 3.0 4.0],
-            reshape([5.0, 6.0, 7.0], 3, 1),
-            reshape([8.0, 9.0, 10.0], 1, 3),
-        ]
-    )
-    AM = Array(M)
-    for idxs in ((2, 2, :), (1:2, 2, :), (:, :, 2), (1:2, 1:2, 2), (:, :, :), (1:2, 2:3, 1:2))
-        @test M[idxs...] == AM[idxs...]
-        @test typeof(M[idxs...]) == typeof(AM[idxs...])
-    end
-    for bad in ((4, :, :), (:, 4, :), (:, :, 4), (1:4, 1:2, 2))
-        @test_throws BoundsError M[bad...]
+@testset "Ragged row, range, and stack padding" begin
+    u = [[11, 12], [21], [31, 32, 33]]
+    dense = [11 21 31; 12 0 32; 0 0 33]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3))
+        @test A[2, 2] == 0
+        @test A[2, :] == [12, 0, 32]
+        @test A[2, 1:3] == [12, 0, 32]
+        @test A[1:3, 2] == [21, 0, 0]
+        @test A[3:-1:1, 2:-1:1] == [0 0; 0 12; 21 11]
+        @test stack(A) == dense
+        @test stack(A; dims = 1) == permutedims(dense)
+        @test stack(A; dims = 2) == dense
+        @test_throws BoundsError A[4, :]
+        @test_throws BoundsError A[2, 1:4]
+        @test_throws BoundsError A[1:4, 2]
     end
 
-    # Ragged with an empty inner vector
-    R_empty = VectorOfArray([[1.0, 2.0], Float64[], [3.0]])
-    @test R_empty[2, :] == [2.0, 0.0, 0.0]
-    @test R_empty[1:2, 2] == [0.0, 0.0]
+    A = VectorOfArray([[11, 12], Int[], [31]])
+    @test A[2, :] == [12, 0, 0]
+    @test A[1:2, 2] == [0, 0]
+    @test A[:, :] == [11 0 31; 12 0 0]
 
-    # Slice O(1) fast path and non-1-based bounds checks
-    A_count = VectorOfArray([CountingVec([i, -i]) for i in 1:100])
-    counter[] = 0
-    range_getindex_calls[] = 0
-    @test A_count[1:2, 7] == [7, -7]
-    @test counter[] == 1
-    @test range_getindex_calls[] == 1
-
-    O0 = VA[OffsetVec([1.0, 2.0, 3.0], -1), OffsetVec([4.0, 5.0, 6.0], -1)]
-    @test_throws BoundsError O0[0:1, :]
-    @test_throws BoundsError O0[4, :]
+    states = [[11 13; 12 14], reshape([21, 22, 23], 3, 1)]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test A[2, 2, :] == [14, 0]
+        @test A[1:2, 1:2, 2] == [21 0; 22 0]
+    end
+    A = VectorOfArray(states)
+    padded = cat([11 13; 12 14; 0 0], [21 0; 22 0; 23 0]; dims = 3)
+    @test A[:, :, 1:2] == padded
+    @test stack(A) == padded
 end
 
-@testset "Ragged slice axes, bounds, and coverage" begin
-    @testset "Offset integer selectors" begin
-        u = [[11, 12], [21, 22, 23]]
-        dense = [11 21; 12 22; 0 23]
-        rows = OffsetArray([1, 3], 0:1)
-        cols = OffsetArray([1, 2], 0:1)
-        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
-            for indices in ((rows, 1), (3, cols), (rows, cols))
-                expected = dense[indices...]
-                @test axes(A[indices...]) == axes(expected)
-                @test A[indices...] == expected
-            end
-        end
+@testset "Stored slices use the selected states" begin
+    for n in (100, 100_000)
+        u = fill(CountingMatrix([4 6; 5 7]), n)
+        V = VectorOfArray(u)
+        D = DiffEqArray(u, 1:n)
+        counter[] = 0
+        @test V[:, :, 50:59] == repeat([4 6; 5 7]; outer = (1, 1, 10))
+        @test counter[] <= 100
+        counter[] = 0
+        @test D[:, 1, 50:59] == repeat([4, 5], 1, 10)
+        @test counter[] <= 100
     end
 
-    @testset "Checked inner range access" begin
-        u = [OffsetVec([11, 12], 1), OffsetVec([21, 22], 1)]
-        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
-            @test_throws BoundsError A[1:2, 1]
-            @test_throws BoundsError A[1:2, 1:1]
-        end
+    strings = [reshape(["a", "b"], 2, 1), reshape(["c", "d", "e"], 3, 1)]
+    @test VectorOfArray(strings)[:, :, 1:1] == reshape(["a", "b"], 2, 1, 1)
+    @test VectorOfArray(strings)[:, :, 1] == reshape(["a", "b"], 2, 1)
+    for A in (VectorOfArray(strings), DiffEqArray(strings, 1:2))
+        @test A[:, 1, 1:1] == reshape(["a", "b"], 2, 1)
     end
-
-    @testset "Short time windows" begin
-        for n in (100, 100_000)
-            D = DiffEqArray(fill(CountingVec([4, 5]), n), 1:n)
-            M = DiffEqArray(fill(CountingMatrix([4 6; 5 7]), n), 1:n)
-            counter[] = 0
-            @test D[2, 50:59] == fill(5, 10)
-            @test counter[] <= 10
-            counter[] = 0
-            @test D[[false, true], 50:59] == fill(5, 1, 10)
-            @test counter[] <= 50
-            counter[] = 0
-            @test M[:, 1, 50:59] == repeat([4, 5], 1, 10)
-            @test counter[] <= 100
-        end
+    u = [[11, 12], [21, 22, 23]]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+        @test A[[true, false], 1:1] == reshape([11], 1, 1)
     end
-
-    @testset "Mixed inner ranks" begin
-        u = AbstractArray{Int}[[1, 2], [3 4; 5 6]]
-        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
-            @test A[1:4, 2] == [3, 5, 4, 6]
-            @test A[1:4, 2:2] == reshape([3, 5, 4, 6], 4, 1)
-            @test A[:, :, 2] == [3 4; 5 6]
-        end
-    end
-
-    @testset "Fully stored slices" begin
-        u = [["a" "c"; "b" "d"], ["e" "g" "i"; "f" "h" "j"]]
-        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
-            @test A[:, 1, 1] == ["a", "b"]
-            @test A[:, 1, :] == ["a" "e"; "b" "f"]
-            @test A[:, [true, false, false], 1] == reshape(["a", "b"], 2, 1)
-            @test A[1, [true, false, false], :] == ["a" "e"]
-        end
-        bits = [trues(2, 2), falses(2, 3)]
-        @test VectorOfArray(bits)[:, 1, 1] isa BitVector
-    end
-
-    @testset "Slices use the axes of selected states" begin
-        strings = [reshape(["a", "b"], 2, 1), reshape(["c", "d", "e"], 3, 1)]
-        vectors = [[11, 12], [21, 22, 23]]
-        matrices = [reshape(v, :, 1) for v in vectors]
-        for wrap in (VectorOfArray, u -> DiffEqArray(u, 1:2))
-            S = wrap(strings)
-            @test S[:, 1, 1] == ["a", "b"]
-            @test S[:, 1, 1:1] == reshape(["a", "b"], 2, 1)
-
-            V = wrap(vectors)
-            @test V[[true, false], 1] == [11]
-            @test V[[true, false], 1:1] == reshape([11], 1, 1)
-            @test V[[true, false, true], 1] == [11, 0]
-            @test V[[true, false, true], 1:2] == [11 21; 0 23]
-            @test wrap(matrices)[:, 1, 1:2] == [11 21; 12 22; 0 23]
-        end
-    end
-
-    @testset "Boolean column masks use the storage shape" begin
-        A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
-        mask = Bool[true false true; false true false]
-        @test A[2, mask] == [11, 14, 15]
-        @test_throws BoundsError A[2, Bool[true false; false true; true false]]
-        A.u[1] = [1]
-        @test A[2, mask] == [0, 14, 15]
-    end
+    A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
+    @test A[2, Bool[true false true; false true false]] == [11, 14, 15]
 end

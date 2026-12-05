@@ -619,121 +619,8 @@ Base.@propagate_inbounds function Base.setindex!(A::AbstractVectorOfArray{T, N},
 end
 
 
-function _pad_inner_array(u_col, ::Type{T}, leading_size::Tuple) where {T}
-    result = zeros(T, leading_size)
-    for ci in CartesianIndices(size(u_col))
-        result[ci] = u_col[ci]
-    end
-    return result
-end
-
-@inline _in_inner_bounds(idx::Int, sz::Int) = 1 <= idx <= sz
-@inline function _in_inner_bounds(idx::AbstractRange{Int}, sz::Int)
-    return isempty(idx) || (1 <= minimum(idx) && maximum(idx) <= sz)
-end
-@inline function _in_inner_bounds(idx::AbstractArray{Int}, sz::Int)
-    return all(i -> 1 <= i <= sz, idx)
-end
-@inline _all_in_inner_bounds(::Tuple{}, u_col, ::Int) = true
-@inline function _all_in_inner_bounds(inner_I::Tuple, u_col, d::Int)
-    _in_inner_bounds(first(inner_I), size(u_col, d)) || return false
-    return _all_in_inner_bounds(Base.tail(inner_I), u_col, d + 1)
-end
-
-@inline _has_mask_or_colon(I) = any(idx -> idx isa Union{Colon, AbstractArray{Bool}}, I)
-@inline _all_colons(I) = all(idx -> idx isa Colon, I)
-
-@inline function _matches_colon_axes(I, stored_axes, reference_axes)
-    return all(map((idx, axis, ref) -> !(idx isa Colon) || axis == ref, I, stored_axes, reference_axes))
-end
-
-function _stored_slices_fit(selected_u, inner_I)
-    isempty(selected_u) && return false
-    if !_has_mask_or_colon(inner_I)
-        return all(u -> _all_in_inner_bounds(inner_I, u, 1), selected_u)
-    end
-    _all_colons(inner_I) && return false
-    reference_axes = any(idx -> idx isa Colon, inner_I) ? axes(first(selected_u)) : nothing
-    return all(selected_u) do u
-        checkbounds(Bool, u, inner_I...) || return false
-        return isnothing(reference_axes) || _matches_colon_axes(inner_I, axes(u), reference_axes)
-    end
-end
-
-@inline _resolve_slice_index(idx::Int, ::Int) = idx
-@inline _resolve_slice_index(::Colon, sz::Int) = Base.OneTo(sz)
-@inline _resolve_slice_index(idx::AbstractArray{Int}, ::Int) = idx
-@inline _resolve_slice_index(idx::AbstractArray{Bool}, ::Int) = findall(vec(idx))
-
-@inline _resolve_slice_indices(::Tuple{}, ::Tuple{}) = ()
-@inline function _resolve_slice_indices(I::Tuple, sz::Tuple)
-    return (
-        _resolve_slice_index(first(I), first(sz)),
-        _resolve_slice_indices(Base.tail(I), Base.tail(sz))...,
-    )
-end
-
-@inline _stored_slice_index(idx, resolved, axis) = idx
-@inline function _stored_slice_index(idx::AbstractArray{Bool}, resolved, axis)
-    return length(axis) == length(idx) ? idx : resolved
-end
-
-@inline _slice_out_axes() = ()
-@inline _slice_out_axes(::Int, rest...) = _slice_out_axes(rest...)
-@inline _slice_out_axes(r::AbstractArray, rest...) = (axes(r)..., _slice_out_axes(rest...)...)
-
-function _copy_padded_slice!(
-        dest, u_col, out_prefix::Tuple, src_prefix::Tuple,
-        ::Tuple{}, ::Int, col_suffix::Tuple
-    )
-    value = u_col[src_prefix...]
-    @inbounds dest[out_prefix..., col_suffix...] = value
-    return dest
-end
-function _copy_padded_slice!(
-        dest, u_col, out_prefix::Tuple, src_prefix::Tuple,
-        resolved_rest::Tuple, d::Int, col_suffix::Tuple
-    )
-    r = first(resolved_rest)
-    rest = Base.tail(resolved_rest)
-    sz_d = size(u_col, d)
-    if r isa Int
-        1 <= r <= sz_d || return dest
-        return _copy_padded_slice!(
-            dest, u_col, out_prefix, (src_prefix..., r), rest, d + 1, col_suffix
-        )
-    end
-    for ci in CartesianIndices(r)
-        s = r[ci]
-        1 <= s <= sz_d || continue
-        _copy_padded_slice!(
-            dest, u_col, (out_prefix..., Tuple(ci)...), (src_prefix..., s),
-            rest, d + 1, col_suffix
-        )
-    end
-    return dest
-end
-
-function _padded_slice(u_col, ::Type{T}, resolved_inner::Tuple) where {T}
-    result = similar(Array{T}, _slice_out_axes(resolved_inner...))
-    isempty(result) && return result
-    fill!(result, zero(T))
-    _copy_padded_slice!(result, u_col, (), (), resolved_inner, 1, ())
-    return result
-end
-
-function _padded_slice_multi(selected_u, ::Type{T}, resolved_inner::Tuple, resolved_col) where {T}
-    result = similar(Array{T}, _slice_out_axes(resolved_inner..., resolved_col))
-    isempty(result) && return result
-    fill!(result, zero(T))
-    for (u_col, col_ci) in zip(selected_u, CartesianIndices(resolved_col))
-        _copy_padded_slice!(result, u_col, (), (), resolved_inner, 1, Tuple(col_ci))
-    end
-    return result
-end
-
-Base.@propagate_inbounds function _getindex_colon_col(
-        A::AbstractVectorOfArray{T, N}, I::Int
+Base.@propagate_inbounds function _getindex(
+        A::AbstractVectorOfArray{T, N}, ::NotSymbolic, ::Colon, I::Int
     ) where {T, N}
     u_col = A.u[I]
     s = size(A)
@@ -747,84 +634,93 @@ Base.@propagate_inbounds function _getindex_colon_col(
         return u_col
     end
     # Zero-padded for ragged arrays with same ndims but different sizes
-    return _pad_inner_array(u_col, T, leading_size)
-end
-
-Base.@propagate_inbounds function _getindex_single_col(
-        A::AbstractVectorOfArray{T, N}, I::Tuple
-    ) where {T, N}
-    col = last(I)::Int
-    inner_I = Base.front(I)
-    @boundscheck Base.checkindex(Bool, Base.OneTo(length(A.u)), col) || throw(BoundsError(A, I))
-    u_col = A.u[col]
-    if N < 2 || length(inner_I) != N - 1 || ndims(u_col) != N - 1
-        return u_col[inner_I...]
+    result = zeros(T, leading_size)
+    for ci in CartesianIndices(size(u_col))
+        result[ci] = u_col[ci]
     end
-    stored = if _has_mask_or_colon(inner_I)
-        !_all_colons(inner_I) && checkbounds(Bool, u_col, inner_I...)
-    else
-        _all_in_inner_bounds(inner_I, u_col, 1)
-    end
-    if stored
-        return u_col[inner_I...]
-    end
-    full_size = size(A)
-    @boundscheck checkbounds(Bool, CartesianIndices(full_size), I...) || throw(BoundsError(A, I))
-    leading_size = Base.front(full_size)
-    size(u_col) == leading_size && return u_col[inner_I...]
-    resolved = _resolve_slice_indices(inner_I, leading_size)
-    if _all_in_inner_bounds(resolved, u_col, 1)
-        return u_col[map(_stored_slice_index, inner_I, resolved, axes(u_col))...]
-    end
-    return _padded_slice(u_col, T, resolved)
-end
-
-Base.@propagate_inbounds function _getindex_multi_col(
-        A::AbstractVectorOfArray{T, N}, I::Tuple
-    ) where {T, N}
-    col_idxs = last(I)
-    inner_I = Base.front(I)
-    col_axis = Base.OneTo(length(A.u))
-    cols = col_idxs isa Colon ? col_axis : col_idxs
-    multidimensional_mask = cols isa AbstractArray{Bool} && ndims(cols) > 1
-    @boundscheck if !multidimensional_mask
-        Base.checkindex(Bool, col_axis, cols) || throw(BoundsError(A, I))
-    end
-    selected_u = A.u[cols]
-    if N >= 2 && length(inner_I) == N - 1 && all(u -> ndims(u) == N - 1, selected_u) &&
-            !_stored_slices_fit(selected_u, inner_I)
-        full_size = size(A)
-        @boundscheck begin
-            logical_I = multidimensional_mask ? (inner_I..., vec(cols)) : I
-            checkbounds(Bool, CartesianIndices(full_size), logical_I...) || throw(BoundsError(A, I))
-        end
-        leading_size = Base.front(full_size)
-        if !isempty(selected_u) && all(u -> size(u) == leading_size, selected_u)
-            return stack(getindex.(selected_u, tuple.(inner_I)...))
-        end
-        resolved = _resolve_slice_indices(inner_I, leading_size)
-        if isempty(selected_u) || !all(u -> _all_in_inner_bounds(resolved, u, 1), selected_u)
-            return _padded_slice_multi(selected_u, T, resolved, _resolve_slice_index(cols, last(full_size)))
-        end
-        return stack(
-            map(selected_u) do u
-                u[map(_stored_slice_index, inner_I, resolved, axes(u))...]
-            end
-        )
-    end
-    return stack(getindex.(selected_u, tuple.(inner_I)...))
-end
-
-Base.@propagate_inbounds function _getindex(
-        A::AbstractVectorOfArray{T, N}, ::NotSymbolic, ::Colon, I::Int
-    ) where {T, N}
-    return _getindex_colon_col(A, I)
+    return result
 end
 
 Base.@propagate_inbounds function _getindex(
         A::AbstractDiffEqArray{T, N}, ::NotSymbolic, ::Colon, I::Int
     ) where {T, N}
-    return _getindex_colon_col(A, I)
+    u_col = A.u[I]
+    s = size(A)
+    leading_size = Base.front(s)
+    if size(u_col) == leading_size
+        return u_col
+    end
+    if ndims(u_col) != N - 1
+        return u_col
+    end
+    result = zeros(T, leading_size)
+    for ci in CartesianIndices(size(u_col))
+        result[ci] = u_col[ci]
+    end
+    return result
+end
+
+const _ExplicitSliceIndex = Union{Int, AbstractRange{Int}}
+
+function _can_pad_slice(u, rank)
+    return ndims(u) == rank && all(axis -> first(axis) == 1, axes(u))
+end
+
+function _needs_padded_stack(states, rank)
+    isempty(states) && return false
+    stored_axes = axes(first(states))
+    return !all(u -> axes(u) == stored_axes, states) && all(u -> _can_pad_slice(u, rank), states)
+end
+
+function _stack_padded(states, ::Type{T}, leading_size; dims = :) where {T}
+    padded = map(states) do u
+        result = zeros(T, leading_size)
+        for i in CartesianIndices(u)
+            result[i] = u[i]
+        end
+        return result
+    end
+    return stack(padded; dims)
+end
+
+function _padded_value(u, ::Type{T}, indices) where {T}
+    return checkbounds(Bool, u, indices...) ? u[indices...] : zero(T)
+end
+
+_padded_slice(u, ::Type{T}, indices::Tuple{Vararg{Int}}) where {T} =
+    _padded_value(u, T, indices)
+
+function _padded_slice(u, ::Type{T}, indices) where {T}
+    return T[_padded_value(u, T, index) for index in Iterators.product(indices...)]
+end
+
+function _getindex_single_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
+    inner_I = Base.front(I)
+    u = A.u[last(I)]
+    if length(inner_I) == N - 1 && inner_I isa Tuple{Vararg{_ExplicitSliceIndex}} &&
+            !checkbounds(Bool, u, inner_I...) && _can_pad_slice(u, N - 1)
+        checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
+        return _padded_slice(u, T, inner_I)
+    end
+    return u[inner_I...]
+end
+
+function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
+    inner_I = Base.front(I)
+    cols = last(I)
+    states = A.u[cols]
+    if N >= 2 && length(inner_I) == N - 1 && cols isa Union{Colon, AbstractRange{Int}}
+        if inner_I isa Tuple{Vararg{_ExplicitSliceIndex}}
+            if any(u -> !checkbounds(Bool, u, inner_I...), states) &&
+                    all(u -> _can_pad_slice(u, N - 1), states)
+                checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
+                return stack(map(u -> _padded_slice(u, T, inner_I), states))
+            end
+        elseif all(i -> i isa Colon, inner_I) && _needs_padded_stack(states, N - 1)
+            return _stack_padded(states, T, Base.front(size(A)))
+        end
+    end
+    return stack(getindex.(states, tuple.(inner_I)...))
 end
 
 Base.@propagate_inbounds function _getindex(
@@ -847,7 +743,7 @@ Base.@propagate_inbounds function _getindex(
     else
         col_idxs = last(I)
         # Only preserve DiffEqArray type if all prefix indices are Colons (selecting whole inner arrays)
-        if _all_colons(Base.front(I))
+        if all(idx -> idx isa Colon, Base.front(I))
             # For Colon, select all columns
             if col_idxs isa Colon
                 col_idxs = eachindex(A.u)
@@ -1237,16 +1133,11 @@ function Base.append!(
 end
 
 function Base.stack(VA::AbstractVectorOfArray{T, N}; dims = :) where {T, N}
-    if !isempty(VA.u) && N >= 2
-        s1 = size(first(VA.u))
-        if !all(u -> size(u) == s1, VA.u) && all(u -> ndims(u) == N - 1, VA.u)
-            if dims isa Colon || dims == N
-                return Array(VA)
-            end
-            leading_size = Base.front(size(VA))
-            padded = [_pad_inner_array(u, T, leading_size) for u in VA.u]
-            return stack(padded; dims)
+    if N >= 2 && _needs_padded_stack(VA.u, N - 1)
+        if dims isa Colon || dims == N
+            return Array(VA)
         end
+        return _stack_padded(VA.u, T, Base.front(size(VA)); dims)
     end
     # Skipping the per-element `stack` is only valid where it returns an identical
     # copy: it turns `BitArray`s into `Array{Bool}`, narrows abstract eltypes,
