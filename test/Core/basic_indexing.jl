@@ -16,6 +16,12 @@ function Base.getindex(c::CountingVec, r::UnitRange{Int})
 end
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
+struct CountingMatrix <: AbstractMatrix{Int}
+    data::Matrix{Int}
+end
+Base.size(c::CountingMatrix) = (counter[] += 1; size(c.data))
+Base.getindex(c::CountingMatrix, i::Int, j::Int) = c.data[i, j]
+
 # A vector whose own indices do not start at 1, e.g. `OffsetVec(v, -1)` has
 # axes `0:length(v)-1`, like `OffsetArrays.OffsetArray(v, 0:length(v)-1)`.
 struct OffsetVec{T} <: AbstractVector{T}
@@ -577,9 +583,16 @@ end
     @testset "Short time windows" begin
         for n in (100, 100_000)
             D = DiffEqArray(fill(CountingVec([4, 5]), n), 1:n)
+            M = DiffEqArray(fill(CountingMatrix([4 6; 5 7]), n), 1:n)
             counter[] = 0
             @test D[2, 50:59] == fill(5, 10)
             @test counter[] <= 10
+            counter[] = 0
+            @test D[[false, true], 50:59] == fill(5, 1, 10)
+            @test counter[] <= 50
+            counter[] = 0
+            @test M[:, 1, 50:59] == repeat([4, 5], 1, 10)
+            @test counter[] <= 100
         end
     end
 
@@ -602,5 +615,32 @@ end
         end
         bits = [trues(2, 2), falses(2, 3)]
         @test VectorOfArray(bits)[:, 1, 1] isa BitVector
+    end
+
+    @testset "Slices use the axes of selected states" begin
+        strings = [reshape(["a", "b"], 2, 1), reshape(["c", "d", "e"], 3, 1)]
+        vectors = [[11, 12], [21, 22, 23]]
+        matrices = [reshape(v, :, 1) for v in vectors]
+        for wrap in (VectorOfArray, u -> DiffEqArray(u, 1:2))
+            S = wrap(strings)
+            @test S[:, 1, 1] == ["a", "b"]
+            @test S[:, 1, 1:1] == reshape(["a", "b"], 2, 1)
+
+            V = wrap(vectors)
+            @test V[[true, false], 1] == [11]
+            @test V[[true, false], 1:1] == reshape([11], 1, 1)
+            @test V[[true, false, true], 1] == [11, 0]
+            @test V[[true, false, true], 1:2] == [11 21; 0 23]
+            @test wrap(matrices)[:, 1, 1:2] == [11 21; 12 22; 0 23]
+        end
+    end
+
+    @testset "Boolean column masks use the storage shape" begin
+        A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
+        mask = Bool[true false true; false true false]
+        @test A[2, mask] == [11, 14, 15]
+        @test_throws BoundsError A[2, Bool[true false; false true; true false]]
+        A.u[1] = [1]
+        @test A[2, mask] == [0, 14, 15]
     end
 end

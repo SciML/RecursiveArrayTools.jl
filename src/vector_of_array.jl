@@ -627,9 +627,6 @@ function _pad_inner_array(u_col, ::Type{T}, leading_size::Tuple) where {T}
     return result
 end
 
-# Check whether an index along one inner dimension lies within 1:sz without
-# querying size(A). Colon and Bool masks depend on global size(A, d) and
-# return false so bounds checks and ragged sizes are handled via size(A).
 @inline _in_inner_bounds(idx::Int, sz::Int) = 1 <= idx <= sz
 @inline function _in_inner_bounds(idx::AbstractRange{Int}, sz::Int)
     return isempty(idx) || (1 <= minimum(idx) && maximum(idx) <= sz)
@@ -637,12 +634,30 @@ end
 @inline function _in_inner_bounds(idx::AbstractArray{Int}, sz::Int)
     return all(i -> 1 <= i <= sz, idx)
 end
-@inline _in_inner_bounds(::Union{Colon, AbstractArray{Bool}}, ::Int) = false
-
 @inline _all_in_inner_bounds(::Tuple{}, u_col, ::Int) = true
 @inline function _all_in_inner_bounds(inner_I::Tuple, u_col, d::Int)
     _in_inner_bounds(first(inner_I), size(u_col, d)) || return false
     return _all_in_inner_bounds(Base.tail(inner_I), u_col, d + 1)
+end
+
+@inline _has_mask_or_colon(I) = any(idx -> idx isa Union{Colon, AbstractArray{Bool}}, I)
+@inline _all_colons(I) = all(idx -> idx isa Colon, I)
+
+@inline function _matches_colon_axes(I, stored_axes, reference_axes)
+    return all(map((idx, axis, ref) -> !(idx isa Colon) || axis == ref, I, stored_axes, reference_axes))
+end
+
+function _stored_slices_fit(selected_u, inner_I)
+    isempty(selected_u) && return false
+    if !_has_mask_or_colon(inner_I)
+        return all(u -> _all_in_inner_bounds(inner_I, u, 1), selected_u)
+    end
+    _all_colons(inner_I) && return false
+    reference_axes = any(idx -> idx isa Colon, inner_I) ? axes(first(selected_u)) : nothing
+    return all(selected_u) do u
+        checkbounds(Bool, u, inner_I...) || return false
+        return isnothing(reference_axes) || _matches_colon_axes(inner_I, axes(u), reference_axes)
+    end
 end
 
 @inline _resolve_slice_index(idx::Int, ::Int) = idx
@@ -742,8 +757,15 @@ Base.@propagate_inbounds function _getindex_single_col(
     inner_I = Base.front(I)
     @boundscheck Base.checkindex(Bool, Base.OneTo(length(A.u)), col) || throw(BoundsError(A, I))
     u_col = A.u[col]
-    if N < 2 || length(inner_I) != N - 1 || ndims(u_col) != N - 1 ||
-            _all_in_inner_bounds(inner_I, u_col, 1)
+    if N < 2 || length(inner_I) != N - 1 || ndims(u_col) != N - 1
+        return u_col[inner_I...]
+    end
+    stored = if _has_mask_or_colon(inner_I)
+        !_all_colons(inner_I) && checkbounds(Bool, u_col, inner_I...)
+    else
+        _all_in_inner_bounds(inner_I, u_col, 1)
+    end
+    if stored
         return u_col[inner_I...]
     end
     full_size = size(A)
@@ -764,12 +786,18 @@ Base.@propagate_inbounds function _getindex_multi_col(
     inner_I = Base.front(I)
     col_axis = Base.OneTo(length(A.u))
     cols = col_idxs isa Colon ? col_axis : col_idxs
-    @boundscheck Base.checkindex(Bool, col_axis, cols) || throw(BoundsError(A, I))
+    multidimensional_mask = cols isa AbstractArray{Bool} && ndims(cols) > 1
+    @boundscheck if !multidimensional_mask
+        Base.checkindex(Bool, col_axis, cols) || throw(BoundsError(A, I))
+    end
     selected_u = A.u[cols]
     if N >= 2 && length(inner_I) == N - 1 && all(u -> ndims(u) == N - 1, selected_u) &&
-            (isempty(selected_u) || !all(u -> _all_in_inner_bounds(inner_I, u, 1), selected_u))
+            !_stored_slices_fit(selected_u, inner_I)
         full_size = size(A)
-        @boundscheck checkbounds(Bool, CartesianIndices(full_size), I...) || throw(BoundsError(A, I))
+        @boundscheck begin
+            logical_I = multidimensional_mask ? (inner_I..., vec(cols)) : I
+            checkbounds(Bool, CartesianIndices(full_size), logical_I...) || throw(BoundsError(A, I))
+        end
         leading_size = Base.front(full_size)
         if !isempty(selected_u) && all(u -> size(u) == leading_size, selected_u)
             return stack(getindex.(selected_u, tuple.(inner_I)...))
@@ -819,7 +847,7 @@ Base.@propagate_inbounds function _getindex(
     else
         col_idxs = last(I)
         # Only preserve DiffEqArray type if all prefix indices are Colons (selecting whole inner arrays)
-        if all(idx -> idx isa Colon, Base.front(I))
+        if _all_colons(Base.front(I))
             # For Colon, select all columns
             if col_idxs isa Colon
                 col_idxs = eachindex(A.u)
