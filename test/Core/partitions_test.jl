@@ -1,4 +1,4 @@
-using RecursiveArrayTools, Test, Statistics, ArrayInterface, Adapt, OffsetArrays
+using RecursiveArrayTools, Test, Statistics, ArrayInterface, Adapt, OffsetArrays, LinearAlgebra
 using RecursiveArrayToolsShorthandConstructors
 
 @test length(ArrayPartition()) == 0
@@ -204,6 +204,87 @@ end
 @inferred y + y
 @inferred y - y
 
+explicit_norm2(ap) = norm(ap, 2)
+
+function norm_allocations(ap, f = norm)
+    f(ap)
+    return @allocated f(ap)
+end
+
+@testset "CPU norm inference and allocation" begin
+    homogeneous = ArrayPartition([3.0], [4.0])
+    mixed = ArrayPartition(Float32[3], [4.0])
+    @test (@inferred norm(homogeneous)) === 5.0
+    @test (@inferred norm(mixed)) === 5.0
+    @test (@inferred explicit_norm2(mixed)) === 5.0
+    @test (@inferred norm(ArrayPartition(Float32[3], Float32[4]))) === 5.0f0
+    @test norm_allocations(homogeneous) == 0
+    @test norm_allocations(mixed) == 0
+    @test norm_allocations(mixed, explicit_norm2) == 0
+    @test norm(ArrayPartition([1.0, 1.0], [3.0])) === sqrt(11.0)
+end
+
+@testset "Partition-wise Vector, norm, and dot" begin
+    ap = ArrayPartition([1, 2], [3.0, 4.0])
+    dense = collect(ap)
+    @test Vector(ap) == dense
+    @test Vector(ap) isa Vector{Float64}
+    @test Vector(ArrayPartition([1 2], [3.0 4.0])) == [1.0, 2.0, 3.0, 4.0]
+    @test Vector(ArrayPartition(1.0, -2.0)) == [1.0, -2.0]
+    @test isempty(Vector(ArrayPartition()))
+
+    @test norm(ap) ≈ sqrt(30.0)
+    for p in (0, 1, 2, 3, Inf, -Inf, 0.5, -0.5, -2)
+        @test norm(ap, p) ≈ norm(dense, p)
+    end
+    @test norm(ArrayPartition([1 2], [3.0 4.0])) ≈ sqrt(30.0)
+    @test norm(ArrayPartition(Float64[], Float64[])) == 0.0
+    @test norm(ArrayPartition(Float64[], Float32[3, 4])) === 5.0
+    @test norm(ArrayPartition(Float16[300], [400.0], Float64[]), 2) === 500.0
+    @test norm(ArrayPartition(Float16[40000], Float64[], Float16[40000]), 1) === 80000.0
+    @test norm(ArrayPartition(Float32[1], Float64[], Float32[6.0e-8]), 1) ===
+        1.0 + Float64(Float32(6.0e-8))
+    @test norm(ArrayPartition(Float64[], [3.0, 4.0]), -2) ≈ 2.4
+    @test norm(ArrayPartition(Any[], [3.0, 4.0])) === 5.0
+    @test norm(ArrayPartition(Float16[1], [1.0e8]), 3) ≈ 1.0e8
+    @test norm(ArrayPartition(Float64[], [3.0, 4.0]), -0.5) ≈ 0.86156123669389
+    @test isnan(norm(ArrayPartition([Inf], [NaN])))
+    tiny = nextfloat(0.0)
+    @test norm(ArrayPartition([tiny], [tiny, tiny])) === 2tiny
+    mixed = ArrayPartition(Float16[1], [1.0])
+    @test norm(mixed, 0) === Float16(2)
+    @test norm(mixed, 0.5) === Float16(4)
+    @test norm(mixed, -1) === Float16(0.5)
+    small = ArrayPartition(ones(Int, 500), ones(500))
+    large = ArrayPartition(ones(Int, 500_000), ones(500_000))
+    @test norm_allocations(large) <= norm_allocations(small)
+
+    @test dot(ap, ap) == 30.0
+    @test dot(
+        ArrayPartition([1.0, 2.0], Any[]),
+        ArrayPartition([3.0, 4.0], Any[])
+    ) == 11.0
+    @test dot(
+        ArrayPartition([1.0e16], [1.0, -1.0e16, 1.0]),
+        ArrayPartition([1.0], [1.0, 1.0, 1.0])
+    ) == 1.0
+    @test dot(ArrayPartition([typemax(Int)], [1.0]), ArrayPartition([2, 1])) == -1.0
+    @test dot(
+        ArrayPartition([1, 2], [3.0, 4.0]),
+        ArrayPartition([1.0, 2.0, 3.0], [4.0])
+    ) == 30.0
+    @test dot(ArrayPartition(1.0, -2.0), ArrayPartition(1.0, -2.0)) == 5.0
+    @test dot(
+        ArrayPartition(Float64[], Float64[]),
+        ArrayPartition(Float64[], Float64[])
+    ) == 0.0
+    @test_throws DimensionMismatch dot(ap, ArrayPartition([1.0], [2.0]))
+
+    complex_ap = ArrayPartition(ComplexF64[1 + 2im], ComplexF64[3 - im])
+    @test dot(complex_ap, complex_ap) == 15.0
+    @test norm(complex_ap) ≈ sqrt(15.0)
+end
+
 # indexing
 @inferred first(x)
 @inferred last(x)
@@ -239,13 +320,12 @@ recursivecopy!(dest_ap, src_ap)
 @inferred mapreduce(string, *, x)
 @test mapreduce(i -> string(i) * "q", *, x) == "1q2q3.0q4.0q"
 
-# any/all — optimized partition-level iteration requires RecursiveArrayToolsArrayPartitionAnyAll
-# to avoid ~780 invalidations. Without the extension, Base's AbstractArray fallback is used.
-# On GPU arrays, the fallback triggers scalar indexing errors — load the subpackage to fix.
+# CPU partitions use Base's public reductions unless the subpackage is loaded.
 @test which(any, Tuple{Function, ArrayPartition}).module === Base
 @test which(all, Tuple{Function, ArrayPartition}).module === Base
+@test any(identity, AP[[false], [missing]]; dims = 1) === missing
 
-# Correctness tests (work via AbstractArray fallback on CPU)
+# Correctness tests, including Base's three-valued missing semantics.
 @test !any(isnan, AP[[1, 2], [3.0, 4.0]])
 @test !any(isnan, AP[[3.0, 4.0]])
 @test  any(isnan, AP[[NaN], [3.0, 4.0]])
@@ -253,6 +333,11 @@ recursivecopy!(dest_ap, src_ap)
 @test  any(isnan, AP[AP[[NaN]]])
 @test  any(isnan, AP[[2], [NaN]])
 @test  any(isnan, AP[[2], AP[[NaN]]])
+
+@test any(isnan, AP[[missing], [1.0]]) === missing
+@test any(isnan, AP[[missing], [NaN]]) === true
+@test all(isnan, AP[[missing], [NaN]]) === missing
+@test all(isnan, AP[[missing], [1.0]]) === false
 
 @test !all(isnan, AP[[1, 2], [3.0, 4.0]])
 @test !all(isnan, AP[[3.0, 4.0]])
@@ -448,8 +533,7 @@ for i in 1:length(part_a.x)
     @test typeof(sub_a) === typeof(sub_b) # Test type equality
 end
 
-# ArrayPartition `all` with a functor (works via AbstractArray fallback,
-# optimized partition-level iteration requires RecursiveArrayToolsArrayPartitionAnyAll)
+# ArrayPartition `all` with a functor uses the same partition-wise Base hook.
 struct TestIsnanFunctor end
 (::TestIsnanFunctor)(x) = isnan(x)
 @test all(TestIsnanFunctor(), AP[[NaN], [NaN]])
