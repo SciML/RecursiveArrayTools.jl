@@ -711,9 +711,17 @@ function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     states = A.u[cols]
     if N >= 2 && length(inner_I) == N - 1 && cols isa Union{Colon, AbstractRange{Int}}
         if inner_I isa Tuple{Vararg{_ExplicitSliceIndex}}
+            if cols isa AbstractRange{Int} && isempty(cols)
+                checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
+                dims = map(length, filter(i -> i isa AbstractRange, inner_I))
+                return Array{T}(undef, dims..., 0)
+            end
             if any(u -> !checkbounds(Bool, u, inner_I...), states) &&
                     all(u -> _can_pad_slice(u, N - 1), states)
                 checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
+                if inner_I isa Tuple{Vararg{Int}}
+                    return T[_padded_value(u, T, inner_I) for u in states]
+                end
                 return stack(map(u -> _padded_slice(u, T, inner_I), states))
             end
         elseif all(i -> i isa Colon, inner_I) && _needs_padded_stack(states, N - 1)

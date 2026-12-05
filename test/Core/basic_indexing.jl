@@ -514,6 +514,41 @@ end
     @test stack(A) == padded
 end
 
+@testset "Padded rows preserve scalar elements" begin
+    u = [[SVector(11, 12), SVector(13, 14)], [SVector(21, 22)], [SVector(31, 32), SVector(33, 34)]]
+    expected = [SVector(13, 14), SVector(0, 0), SVector(33, 34)]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3)), cols in (:, 1:3)
+        row = A[2, cols]
+        @test row == expected
+        @test ndims(row) == 1
+        @test eltype(row) === SVector{2, Int}
+    end
+
+    T = Union{Missing, Float64}
+    v = [T[1.0, missing], T[3.0], T[4.0, 5.0]]
+    for A in (VectorOfArray(v), DiffEqArray(v, 1:3)), cols in (:, 1:3)
+        @test isequal(A[2, cols], T[missing, 0.0, 5.0])
+    end
+end
+
+@testset "Empty state ranges preserve typed slice dimensions and bounds" begin
+    u = [[11, 12], [21], [31, 32, 33]]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3))
+        @test A[2, 1:0] isa Vector{Int}
+        @test isempty(A[2, 1:0])
+        @test A[1:3, 1:0] isa Matrix{Int}
+        @test size(A[1:3, 1:0]) == (3, 0)
+        @test_throws BoundsError A[4, 1:0]
+    end
+
+    states = [[11 13; 12 14], reshape([21, 22, 23], 3, 1)]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test size(A[2, 1:2, 1:0]) == (2, 0)
+        @test size(A[1:3, 1, 1:0]) == (3, 0)
+        @test size(A[1:3, 1:2, 1:0]) == (3, 2, 0)
+    end
+end
+
 @testset "Stored slices use the selected states" begin
     for n in (100, 100_000)
         u = fill(CountingMatrix([4 6; 5 7]), n)
