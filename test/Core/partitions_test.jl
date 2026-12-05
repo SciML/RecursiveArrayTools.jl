@@ -69,6 +69,43 @@ y = p .* p'
 a = AP[[1], [2]]
 a .= [10, 20]
 
+@testset "Dense and partitioned broadcast" begin
+    dense = [5, 6, 7, 8]
+    for (part, expected) in (
+            (ArrayPartition([1, 2], [3, 4]), ([5, 12], [21, 32])),
+            (ArrayPartition([1], [2], [3], [4]), ([5], [12], [21], [32])),
+        )
+        for result in (part .* dense, dense .* part)
+            @test result isa Vector{Int}
+            @test result == [5, 12, 21, 32]
+        end
+        @test part .* dense' == [1, 2, 3, 4] .* dense'
+        dest = similar(part)
+        dest .= part .* dense
+        @test dest.x == expected
+    end
+end
+
+@testset "Nested ArrayPartition broadcast" begin
+    nested = ArrayPartition(ArrayPartition(ArrayPartition([1]), [2]), [3])
+    scaled = nested .* 2
+    @test scaled isa typeof(nested)
+    if scaled isa typeof(nested)
+        @test scaled.x[1].x[1].x[1] == [2]
+        @test scaled.x[1].x[2] == [4]
+        @test scaled.x[2] == [6]
+    end
+
+    dest = similar(nested)
+    @. dest = nested + 2 * nested
+    result = @. nested + 2 * nested
+    @test result isa typeof(nested)
+    @test result.x == dest.x
+    @test collect(dest) == [3, 6, 9]
+    @test collect(result) == [3, 6, 9]
+    @test nested .* [5, 6, 7] == [5, 12, 21]
+end
+
 b = rand(10)
 c = rand(10)
 copyto!(b, p)
