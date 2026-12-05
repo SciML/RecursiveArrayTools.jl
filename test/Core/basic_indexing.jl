@@ -11,6 +11,12 @@ Base.size(c::CountingVec) = (counter[] += 1; size(c.data))
 Base.getindex(c::CountingVec, i::Int) = c.data[i]
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
+struct CountingMatrix <: AbstractMatrix{Int}
+    data::Matrix{Int}
+end
+Base.size(c::CountingMatrix) = (counter[] += 1; size(c.data))
+Base.getindex(c::CountingMatrix, i::Int, j::Int) = c.data[i, j]
+
 # A vector whose own indices do not start at 1, e.g. `OffsetVec(v, -1)` has
 # axes `0:length(v)-1`, like `OffsetArrays.OffsetArray(v, 0:length(v)-1)`.
 struct OffsetVec{T} <: AbstractVector{T}
@@ -473,4 +479,64 @@ end
     @test_throws BoundsError C0[1, 4]
     @test_throws BoundsError C2[1, 1]
     @test_throws BoundsError C2[1, 6]
+end
+
+@testset "Ragged row, range, and stack padding" begin
+    u = [[11, 12], [21], [31, 32, 33]]
+    dense = [11 21 31; 12 0 32; 0 0 33]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3))
+        @test A[2, 2] == 0
+        @test A[2, :] == [12, 0, 32]
+        @test A[2, 1:3] == [12, 0, 32]
+        @test A[1:3, 2] == [21, 0, 0]
+        @test A[3:-1:1, 2:-1:1] == [0 0; 0 12; 21 11]
+        @test stack(A) == dense
+        @test stack(A; dims = 1) == permutedims(dense)
+        @test stack(A; dims = 2) == dense
+        @test_throws BoundsError A[4, :]
+        @test_throws BoundsError A[2, 1:4]
+        @test_throws BoundsError A[1:4, 2]
+    end
+
+    A = VectorOfArray([[11, 12], Int[], [31]])
+    @test A[2, :] == [12, 0, 0]
+    @test A[1:2, 2] == [0, 0]
+    @test A[:, :] == [11 0 31; 12 0 0]
+
+    states = [[11 13; 12 14], reshape([21, 22, 23], 3, 1)]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test A[2, 2, :] == [14, 0]
+        @test A[1:2, 1:2, 2] == [21 0; 22 0]
+    end
+    A = VectorOfArray(states)
+    padded = cat([11 13; 12 14; 0 0], [21 0; 22 0; 23 0]; dims = 3)
+    @test A[:, :, 1:2] == padded
+    @test stack(A) == padded
+end
+
+@testset "Stored slices use the selected states" begin
+    for n in (100, 100_000)
+        u = fill(CountingMatrix([4 6; 5 7]), n)
+        V = VectorOfArray(u)
+        D = DiffEqArray(u, 1:n)
+        counter[] = 0
+        @test V[:, :, 50:59] == repeat([4 6; 5 7]; outer = (1, 1, 10))
+        @test counter[] <= 100
+        counter[] = 0
+        @test D[:, 1, 50:59] == repeat([4, 5], 1, 10)
+        @test counter[] <= 100
+    end
+
+    strings = [reshape(["a", "b"], 2, 1), reshape(["c", "d", "e"], 3, 1)]
+    @test VectorOfArray(strings)[:, :, 1:1] == reshape(["a", "b"], 2, 1, 1)
+    @test VectorOfArray(strings)[:, :, 1] == reshape(["a", "b"], 2, 1)
+    for A in (VectorOfArray(strings), DiffEqArray(strings, 1:2))
+        @test A[:, 1, 1:1] == reshape(["a", "b"], 2, 1)
+    end
+    u = [[11, 12], [21, 22, 23]]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+        @test A[[true, false], 1:1] == reshape([11], 1, 1)
+    end
+    A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
+    @test A[2, Bool[true false true; false true false]] == [11, 14, 15]
 end
