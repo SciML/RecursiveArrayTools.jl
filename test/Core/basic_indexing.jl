@@ -1,4 +1,4 @@
-using RecursiveArrayTools, Test
+using RecursiveArrayTools, Test, OffsetArrays
 using RecursiveArrayToolsShorthandConstructors
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
@@ -25,6 +25,11 @@ end
 Base.axes(o::OffsetVec) = (o.offset .+ (1:length(o.data)),)
 Base.size(o::OffsetVec) = size(o.data)
 Base.getindex(o::OffsetVec, i::Int) = o.data[i - o.offset]
+Base.@propagate_inbounds function Base.getindex(o::OffsetVec, r::UnitRange{Int})
+    @boundscheck checkbounds(o, r)
+    indices = r .- o.offset
+    return checkbounds(Bool, o.data, indices) ? o.data[indices] : fill(-999, length(r))
+end
 Base.IndexStyle(::Type{<:OffsetVec}) = IndexLinear()
 
 # Example Problem
@@ -445,7 +450,6 @@ y = 2 * x
 end
 
 @testset "getindex fast path rejects a non-1-based inner axis (OffsetArray)" begin
-    # minimal non-1-based AbstractVector, avoiding an OffsetArrays dependency
     O0 = VA[OffsetVec([1.0, 2.0, 3.0], -1), OffsetVec([4.0, 5.0, 6.0], -1)] # axes 0:2
     O2 = VA[OffsetVec([1.0, 2.0, 3.0], 1), OffsetVec([4.0, 5.0, 6.0], 1)] # axes 2:4
     @test_throws BoundsError O0[0, 1]
@@ -545,4 +549,58 @@ end
     O0 = VA[OffsetVec([1.0, 2.0, 3.0], -1), OffsetVec([4.0, 5.0, 6.0], -1)]
     @test_throws BoundsError O0[0:1, :]
     @test_throws BoundsError O0[4, :]
+end
+
+@testset "Ragged slice axes, bounds, and coverage" begin
+    @testset "Offset integer selectors" begin
+        u = [[11, 12], [21, 22, 23]]
+        dense = [11 21; 12 22; 0 23]
+        rows = OffsetArray([1, 3], 0:1)
+        cols = OffsetArray([1, 2], 0:1)
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            for indices in ((rows, 1), (3, cols), (rows, cols))
+                expected = dense[indices...]
+                @test axes(A[indices...]) == axes(expected)
+                @test A[indices...] == expected
+            end
+        end
+    end
+
+    @testset "Checked inner range access" begin
+        u = [OffsetVec([11, 12], 1), OffsetVec([21, 22], 1)]
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            @test_throws BoundsError A[1:2, 1]
+            @test_throws BoundsError A[1:2, 1:1]
+        end
+    end
+
+    @testset "Short time windows" begin
+        for n in (100, 100_000)
+            D = DiffEqArray(fill(CountingVec([4, 5]), n), 1:n)
+            counter[] = 0
+            @test D[2, 50:59] == fill(5, 10)
+            @test counter[] <= 10
+        end
+    end
+
+    @testset "Mixed inner ranks" begin
+        u = AbstractArray{Int}[[1, 2], [3 4; 5 6]]
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            @test A[1:4, 2] == [3, 5, 4, 6]
+            @test A[1:4, 2:2] == reshape([3, 5, 4, 6], 4, 1)
+            @test A[:, :, 2] == [3 4; 5 6]
+        end
+    end
+
+    @testset "Fully stored slices" begin
+        u = [["a" "c"; "b" "d"], ["e" "g" "i"; "f" "h" "j"]]
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            @test A[:, 1, 1] == ["a", "b"]
+            @test A[:, 1, :] == ["a" "e"; "b" "f"]
+            @test A[:, [true, false, false], 1] == reshape(["a", "b"], 2, 1)
+            @test A[1, [true, false, false], :] == ["a" "e"]
+        end
+        bits = [trues(2, 2), falses(2, 3)]
+        @test VectorOfArray(bits)[:, 1, 1] isa BitVector
+    end
 end

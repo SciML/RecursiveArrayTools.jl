@@ -645,14 +645,8 @@ end
     return _all_in_inner_bounds(Base.tail(inner_I), u_col, d + 1)
 end
 
-@inline _has_colon_or_bool(::Tuple{}) = false
-@inline function _has_colon_or_bool(I::Tuple)
-    return first(I) isa Union{Colon, AbstractArray{Bool}} ||
-        _has_colon_or_bool(Base.tail(I))
-end
-
 @inline _resolve_slice_index(idx::Int, ::Int) = idx
-@inline _resolve_slice_index(::Colon, sz::Int) = 1:sz
+@inline _resolve_slice_index(::Colon, sz::Int) = Base.OneTo(sz)
 @inline _resolve_slice_index(idx::AbstractArray{Int}, ::Int) = idx
 @inline _resolve_slice_index(idx::AbstractArray{Bool}, ::Int) = findall(vec(idx))
 
@@ -664,16 +658,21 @@ end
     )
 end
 
-@inline _slice_out_size() = ()
-@inline _slice_out_size(r::Int, rest...) = _slice_out_size(rest...)
-@inline _slice_out_size(r::AbstractArray, rest...) = (size(r)..., _slice_out_size(rest...)...)
-@inline _slice_out_size(t::Tuple) = _slice_out_size(t...)
+@inline _stored_slice_index(idx, resolved, axis) = idx
+@inline function _stored_slice_index(idx::AbstractArray{Bool}, resolved, axis)
+    return length(axis) == length(idx) ? idx : resolved
+end
+
+@inline _slice_out_axes() = ()
+@inline _slice_out_axes(::Int, rest...) = _slice_out_axes(rest...)
+@inline _slice_out_axes(r::AbstractArray, rest...) = (axes(r)..., _slice_out_axes(rest...)...)
 
 function _copy_padded_slice!(
         dest, u_col, out_prefix::Tuple, src_prefix::Tuple,
         ::Tuple{}, ::Int, col_suffix::Tuple
     )
-    @inbounds dest[out_prefix..., col_suffix...] = u_col[src_prefix...]
+    value = u_col[src_prefix...]
+    @inbounds dest[out_prefix..., col_suffix...] = value
     return dest
 end
 function _copy_padded_slice!(
@@ -700,24 +699,18 @@ function _copy_padded_slice!(
     return dest
 end
 
-function _padded_slice(
-        u_col, ::Type{T}, leading_size::Tuple, inner_I::Tuple
-    ) where {T}
-    resolved_inner = _resolve_slice_indices(inner_I, leading_size)
-    out_size = _slice_out_size(resolved_inner)
-    result = zeros(T, out_size)
+function _padded_slice(u_col, ::Type{T}, resolved_inner::Tuple) where {T}
+    result = similar(Array{T}, _slice_out_axes(resolved_inner...))
+    isempty(result) && return result
+    fill!(result, zero(T))
     _copy_padded_slice!(result, u_col, (), (), resolved_inner, 1, ())
     return result
 end
 
-function _padded_slice_multi(
-        selected_u, ::Type{T}, full_size::Tuple, inner_I::Tuple, cols
-    ) where {T}
-    leading_size = Base.front(full_size)
-    resolved_inner = _resolve_slice_indices(inner_I, leading_size)
-    resolved_col = _resolve_slice_index(cols, last(full_size))
-    out_size = _slice_out_size((resolved_inner..., resolved_col))
-    result = zeros(T, out_size)
+function _padded_slice_multi(selected_u, ::Type{T}, resolved_inner::Tuple, resolved_col) where {T}
+    result = similar(Array{T}, _slice_out_axes(resolved_inner..., resolved_col))
+    isempty(result) && return result
+    fill!(result, zero(T))
     for (u_col, col_ci) in zip(selected_u, CartesianIndices(resolved_col))
         _copy_padded_slice!(result, u_col, (), (), resolved_inner, 1, Tuple(col_ci))
     end
@@ -747,24 +740,21 @@ Base.@propagate_inbounds function _getindex_single_col(
     ) where {T, N}
     col = last(I)::Int
     inner_I = Base.front(I)
-    u = A.u
-    if N >= 2 && length(inner_I) == N - 1 && 1 <= col <= length(u) &&
-            checkbounds(Bool, u, col)
-        u_col = @inbounds u[col]
-        if ndims(u_col) == N - 1 && _all_in_inner_bounds(inner_I, u_col, 1)
-            return @inbounds u_col[inner_I...]
-        end
+    @boundscheck Base.checkindex(Bool, Base.OneTo(length(A.u)), col) || throw(BoundsError(A, I))
+    u_col = A.u[col]
+    if N < 2 || length(inner_I) != N - 1 || ndims(u_col) != N - 1 ||
+            _all_in_inner_bounds(inner_I, u_col, 1)
+        return u_col[inner_I...]
     end
-    @boundscheck checkbounds(A, I...)
-    u_col = u[col]
-    if N >= 2 && length(inner_I) == N - 1 && ndims(u_col) == N - 1
-        leading_size = Base.front(size(A))
-        if size(u_col) == leading_size
-            return u_col[inner_I...]
-        end
-        return _padded_slice(u_col, T, leading_size, inner_I)
+    full_size = size(A)
+    @boundscheck checkbounds(Bool, CartesianIndices(full_size), I...) || throw(BoundsError(A, I))
+    leading_size = Base.front(full_size)
+    size(u_col) == leading_size && return u_col[inner_I...]
+    resolved = _resolve_slice_indices(inner_I, leading_size)
+    if _all_in_inner_bounds(resolved, u_col, 1)
+        return u_col[map(_stored_slice_index, inner_I, resolved, axes(u_col))...]
     end
-    return u_col[inner_I...]
+    return _padded_slice(u_col, T, resolved)
 end
 
 Base.@propagate_inbounds function _getindex_multi_col(
@@ -772,28 +762,29 @@ Base.@propagate_inbounds function _getindex_multi_col(
     ) where {T, N}
     col_idxs = last(I)
     inner_I = Base.front(I)
-    if N >= 2 && length(inner_I) == N - 1
-        @boundscheck checkbounds(A, I...)
-        cols = col_idxs isa Colon ? (1:length(A.u)) : col_idxs
-        selected_u = A.u[cols]
-        if isempty(selected_u)
-            return _padded_slice_multi(selected_u, T, size(A), inner_I, cols)
+    col_axis = Base.OneTo(length(A.u))
+    cols = col_idxs isa Colon ? col_axis : col_idxs
+    @boundscheck Base.checkindex(Bool, col_axis, cols) || throw(BoundsError(A, I))
+    selected_u = A.u[cols]
+    if N >= 2 && length(inner_I) == N - 1 && all(u -> ndims(u) == N - 1, selected_u) &&
+            (isempty(selected_u) || !all(u -> _all_in_inner_bounds(inner_I, u, 1), selected_u))
+        full_size = size(A)
+        @boundscheck checkbounds(Bool, CartesianIndices(full_size), I...) || throw(BoundsError(A, I))
+        leading_size = Base.front(full_size)
+        if !isempty(selected_u) && all(u -> size(u) == leading_size, selected_u)
+            return stack(getindex.(selected_u, tuple.(inner_I)...))
         end
-        if all(u -> ndims(u) == N - 1, selected_u)
-            in_bounds = if _has_colon_or_bool(inner_I)
-                leading_size = Base.front(size(A))
-                all(u -> size(u) == leading_size, selected_u)
-            else
-                all(u -> _all_in_inner_bounds(inner_I, u, 1), selected_u)
-            end
-            if in_bounds
-                return stack(getindex.(selected_u, tuple.(inner_I)...))
-            end
-            return _padded_slice_multi(selected_u, T, size(A), inner_I, cols)
+        resolved = _resolve_slice_indices(inner_I, leading_size)
+        if isempty(selected_u) || !all(u -> _all_in_inner_bounds(resolved, u, 1), selected_u)
+            return _padded_slice_multi(selected_u, T, resolved, _resolve_slice_index(cols, last(full_size)))
         end
-        return stack(getindex.(selected_u, tuple.(inner_I)...))
+        return stack(
+            map(selected_u) do u
+                u[map(_stored_slice_index, inner_I, resolved, axes(u))...]
+            end
+        )
     end
-    return stack(getindex.(A.u[col_idxs], tuple.(inner_I)...))
+    return stack(getindex.(selected_u, tuple.(inner_I)...))
 end
 
 Base.@propagate_inbounds function _getindex(
