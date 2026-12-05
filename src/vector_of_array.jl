@@ -947,7 +947,8 @@ Base.@propagate_inbounds function Base.setindex!(
             )
         end
     end
-    inner_indices = ntuple(d -> inner_I[d] + firstindex(u_col, d) - 1, length(inner_I))
+    inner_indices = length(inner_I) == 1 && ndims(u_col) > 1 ? inner_I :
+        ntuple(d -> inner_I[d] + firstindex(u_col, d) - 1, length(inner_I))
     return u_col[inner_indices...] = v
 end
 
@@ -972,7 +973,7 @@ Base.@propagate_inbounds function Base.getindex(
     # still required since `u`'s own axes need not be `1:length(u)`.
     if N > 1 && 1 <= col <= length(u) && checkbounds(Bool, u, col)
         u_col = @inbounds u[col]
-        inner_axes = axes(u_col)
+        inner_axes = ntuple(d -> axes(u_col, d), Val(N - 1))
         in_inner_bounds = true
         for d in 1:(N - 1)
             if !(1 <= inner_I[d] <= length(inner_axes[d]))
@@ -981,7 +982,8 @@ Base.@propagate_inbounds function Base.getindex(
             end
         end
         if in_inner_bounds
-            inner_indices = ntuple(d -> inner_I[d] + first(inner_axes[d]) - 1, Val(N - 1))
+            inner_indices = N == 2 && ndims(u_col) > 1 ? inner_I :
+                ntuple(d -> inner_I[d] + first(inner_axes[d]) - 1, Val(N - 1))
             return @inbounds u_col[inner_indices...]
         end
     end
@@ -993,7 +995,8 @@ Base.@propagate_inbounds function Base.getindex(
             return zero(T)
         end
     end
-    inner_indices = ntuple(d -> inner_I[d] + firstindex(fallback_col, d) - 1, Val(N - 1))
+    inner_indices = N == 2 && ndims(fallback_col) > 1 ? inner_I :
+        ntuple(d -> inner_I[d] + firstindex(fallback_col, d) - 1, Val(N - 1))
     return @inbounds fallback_col[inner_indices...]
 end
 

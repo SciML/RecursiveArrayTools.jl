@@ -491,3 +491,16 @@ end
     @test_throws BoundsError O[0, 1]
     @test_throws BoundsError O[4, 1]
 end
+
+@testset "Mixed-rank inner arrays" begin
+    m = OffsetArray([10 30; 20 40], 2:3, 5:6)
+    a = VectorOfArray(AbstractArray{Int}[[1, 2], m])
+    @test a[1, 2] == 10
+    a[1, 2] = 99
+    @test parent(m) == [99 30; 20 40]
+
+    b = VectorOfArray(AbstractArray{Int}[[1 3; 2 4], [11, 22]])
+    @test b[2, 1, 2] == 22
+    @test b[2, 2, 2] == 0
+    @test collect(b) == reshape([1, 2, 3, 4, 11, 22, 0, 0], 2, 2, 2)
+end
