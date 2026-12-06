@@ -935,9 +935,11 @@ Base.@propagate_inbounds function Base.setindex!(
     col = I[end]
     inner_I = Base.front(I)
     u_col = VA.u[col]
+    lens, inner_indices = length(I) == N ? _inner_positions(u_col, inner_I) :
+        (ntuple(d -> size(u_col, d), length(inner_I)), inner_I)
     # Check if within ragged storage bounds
     for d in 1:length(inner_I)
-        if inner_I[d] > size(u_col, d)
+        if inner_I[d] > lens[d]
             iszero(v) && return v
             throw(
                 ArgumentError(
@@ -947,9 +949,17 @@ Base.@propagate_inbounds function Base.setindex!(
             )
         end
     end
-    inner_indices = length(inner_I) == 1 && ndims(u_col) > 1 ? inner_I :
-        ntuple(d -> inner_I[d] + firstindex(u_col, d) - 1, length(inner_I))
     return u_col[inner_indices...] = v
+end
+
+# Lengths and storage coordinates of the 1-based inner indices `inner_I` into
+# `u_col`, querying `axes(u_col)` once. Dimensions beyond `ndims(u_col)` are
+# singletons; a single index into a higher-rank column is linear and unshifted.
+@inline function _inner_positions(u_col, inner_I::NTuple{M, Int}) where {M}
+    ax = axes(u_col)
+    lens = ntuple(d -> d <= length(ax) ? length(ax[d]) : 1, Val(M))
+    M == 1 && length(ax) > 1 && return lens, inner_I
+    return lens, ntuple(d -> d <= length(ax) ? inner_I[d] + first(ax[d]) - 1 : inner_I[d], Val(M))
 end
 
 # Core N-dimensional getindex for AbstractArray interface
@@ -973,31 +983,28 @@ Base.@propagate_inbounds function Base.getindex(
     # still required since `u`'s own axes need not be `1:length(u)`.
     if N > 1 && 1 <= col <= length(u) && checkbounds(Bool, u, col)
         u_col = @inbounds u[col]
-        inner_axes = ntuple(d -> axes(u_col, d), Val(N - 1))
+        lens, inner_indices = _inner_positions(u_col, inner_I)
         in_inner_bounds = true
         for d in 1:(N - 1)
-            if !(1 <= inner_I[d] <= length(inner_axes[d]))
+            if !(1 <= inner_I[d] <= lens[d])
                 in_inner_bounds = false
                 break
             end
         end
         if in_inner_bounds
-            inner_indices = N == 2 && ndims(u_col) > 1 ? inner_I :
-                ntuple(d -> inner_I[d] + first(inner_axes[d]) - 1, Val(N - 1))
             return @inbounds u_col[inner_indices...]
         end
     end
     @boundscheck checkbounds(A, I...)
-    fallback_col = u[col]
+    u_col = u[col]
+    lens, inner_indices = _inner_positions(u_col, inner_I)
     # Return zero for indices outside ragged storage
     for d in 1:(N - 1)
-        if inner_I[d] > size(fallback_col, d)
+        if inner_I[d] > lens[d]
             return zero(T)
         end
     end
-    inner_indices = N == 2 && ndims(fallback_col) > 1 ? inner_I :
-        ntuple(d -> inner_I[d] + firstindex(fallback_col, d) - 1, Val(N - 1))
-    return @inbounds fallback_col[inner_indices...]
+    return @inbounds u_col[inner_indices...]
 end
 
 function Base.:(==)(A::AbstractVectorOfArray, B::AbstractVectorOfArray)

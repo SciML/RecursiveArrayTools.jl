@@ -9,6 +9,7 @@ struct CountingVec{T} <: AbstractVector{T}
 end
 Base.size(c::CountingVec) = (counter[] += 1; size(c.data))
 Base.getindex(c::CountingVec, i::Int) = c.data[i]
+Base.setindex!(c::CountingVec, v, i::Int) = (c.data[i] = v)
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
 # A vector whose own indices do not start at 1, e.g. `OffsetVec(v, -1)` has
@@ -503,4 +504,22 @@ end
     @test b[2, 1, 2] == 22
     @test b[2, 2, 2] == 0
     @test collect(b) == reshape([1, 2, 3, 4, 11, 22, 0, 0], 2, 2, 2)
+
+    c = OffsetArray([10 30; 20 40], 0:1, 0:1)
+    d = VectorOfArray(AbstractArray{Int}[[1, 2], c])
+    d[1, 1, 2] = 99
+    @test d[1, 1, 2] == 99
+    @test d[CartesianIndex(1, 1, 2)] == 99
+    @test parent(c) == [10 30; 20 99]
+    @test d.u[1] == [1, 2]
+end
+
+@testset "Nested scalar writes scan the inner wrapper once" begin
+    n = 1000
+    A = VectorOfArray([VectorOfArray([CountingVec(zeros(2)) for _ in 1:n])])
+    counter[] = 0
+    A[2, 7, 1] = 5.0
+    @test A.u[1].u[7].data == [0.0, 5.0]
+    @test sum(sum(v.data) for v in A.u[1].u) == 5.0
+    @test counter[] <= n + 1
 end
