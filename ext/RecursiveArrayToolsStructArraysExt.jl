@@ -37,6 +37,7 @@ for (type, N_expr) in [
             bc::$type
         )
         bc = Broadcast.flatten(bc)
+        RecursiveArrayTools.check_broadcast_destination(dest, bc)
         N = $N_expr
         slices = map(1:N) do i
             dest_i = dest[:, i]

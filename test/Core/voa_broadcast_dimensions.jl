@@ -157,6 +157,48 @@ end
         @test Array(v) == expected_trailing_singleton
     end
 
+    @testset "wrapped source with trailing singleton axes, $wrap slices in $storage" for (
+            wrap, storage,
+        ) in ((identity, identity), (SVector{2}, identity), (SVector{2}, StructArray))
+
+        for src in (
+                VectorOfArray([reshape([10, 40], 2, 1)]),
+                VectorOfArray([reshape(collect(1:6), 2, 3)]),
+            )
+            n = size(src, 2)
+            make() = VectorOfArray(storage([wrap([0, 0]) for _ in 1:n]))
+            expected = zeros(Int, 2, n)
+            expected .= Array(src)
+            v = make()
+            v .= src
+            @test Array(v) == expected
+            for threaded in (false, true)
+                v = make()
+                @.. thread = threaded v = src + 0
+                @test Array(v) == expected
+            end
+        end
+    end
+
+    @testset "direct copyto! checks broadcast axes, $wrap slices in $storage" for (
+            wrap, storage,
+        ) in ((identity, identity), (SVector{2}, identity), (SVector{2}, StructArray))
+
+        make() = VectorOfArray(storage([wrap([1, 2]), wrap([3, 4])]))
+        for src in (
+                VectorOfArray([[10, 20], [30, 40], [50, 60]]), [10 30 50; 20 40 60],
+            )
+            v = make()
+            @test_throws DimensionMismatch copyto!(v, Broadcast.broadcasted(identity, src))
+            @test Array(v) == [1 3; 2 4]
+        end
+        for src in (VectorOfArray([[10, 20]]), [10; 20;;])
+            v = make()
+            copyto!(v, Broadcast.broadcasted(identity, src))
+            @test Array(v) == [10 10; 20 20]
+        end
+    end
+
     static_voa() = VectorOfArray([SVector(1, 2), SVector(3, 4), SVector(5, 6)])
     @testset "FastBroadcast aliased operands, thread=$threaded" for threaded in (false, true)
         v = static_voa()

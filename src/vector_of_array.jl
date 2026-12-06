@@ -1775,11 +1775,17 @@ end
         broadcast_arguments_mightalias(Base.tail(args), dest)
 end
 
+# Throws `DimensionMismatch` unless every argument of `bc` broadcasts to the axes of `dest`.
+function check_broadcast_destination(dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted)
+    Broadcast.instantiate(Broadcast.Broadcasted(bc.f, bc.args, axes(dest)))
+    return nothing
+end
+
 # Throws on mismatched shapes before anything is written, and returns whether `dest` can
 # be filled slice by slice without overwriting memory that `bc` has yet to read.
 function can_materialize_slicewise(dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted)
     flat = Broadcast.flatten(bc)
-    Broadcast.instantiate(Broadcast.Broadcasted(flat.f, flat.args, axes(dest)))
+    check_broadcast_destination(dest, flat)
     return !broadcast_arguments_mightalias(flat.args, dest)
 end
 
@@ -1873,6 +1879,7 @@ for (type, N_expr) in [
             bc::$type
         )
         bc = Broadcast.flatten(bc)
+        check_broadcast_destination(dest, bc)
         N = $N_expr
         return if broadcast_arguments_mightalias(bc.args, dest)
             copyto_voa_aliased!(dest, bc, N)
@@ -1916,8 +1923,11 @@ _narrays(::Any) = 0
     return Broadcast.Broadcasted(bc.f, unpack_args_voa(i, n, bc.args))
 end
 unpack_voa(x, ::Any, ::Any) = x
-function unpack_voa(x::AbstractVectorOfArray{T, M}, i, ::Val{N}) where {T, M, N}
-    return M < N ? x : x.u[length(x.u) == 1 ? 1 : i]
+function unpack_voa(x::AbstractVectorOfArray{T, M}, i, n::Val{N}) where {T, M, N}
+    M < N && return x
+    M == N && return x.u[length(x.u) == 1 ? 1 : i]
+    # The outer axis is a trailing singleton here, so slice the sole inner array.
+    return unpack_voa(x.u[1], i, n)
 end
 function unpack_voa(x::AbstractArray{T, M}, i, ::Val{N}) where {T, M, N}
     M < N && return x
