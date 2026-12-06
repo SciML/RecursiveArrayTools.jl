@@ -670,17 +670,17 @@ _within_stored(i::Int, n) = 1 <= i <= n
 _within_stored(r::AbstractRange{Int}, n) = isempty(r) || (1 <= minimum(r) && maximum(r) <= n)
 
 # `checkbounds(Bool, u, ...)` on a nested `AbstractVectorOfArray` calls `size(u)`, which
-# scans every saved state; a selection that fits one stored state is provably in bounds
-# without that scan. Non-array states never pad, so they report in bounds.
+# scans every saved state; a selection stored in each selected state is provably in
+# bounds without that scan. Non-array states never pad, so they report in bounds.
 _stored_inbounds(u, indices) = !(u isa AbstractArray) || checkbounds(Bool, u, indices...)
 
 function _stored_inbounds(u::AbstractVectorOfArray{T, N}, indices) where {T, N}
     if N > 1 && length(indices) == N
-        col = last(indices)
-        if col isa Int && 1 <= col <= length(u.u) && checkbounds(Bool, u.u, col)
-            state = u.u[col]
+        cols = last(indices)
+        if cols isa _ExplicitSliceIndex && !isempty(cols) &&
+                _within_stored(cols, length(u.u)) && checkbounds(Bool, u.u, cols)
             inner = Base.front(indices)
-            all(d -> _within_stored(inner[d], size(state, d)), 1:(N - 1)) && return true
+            all(col -> _stored_inbounds(u.u[col], inner), cols) && return true
         end
     end
     return checkbounds(Bool, u, indices...)
@@ -1162,7 +1162,7 @@ end
 
 function Base.stack(VA::AbstractVectorOfArray{T, N}; dims = :) where {T, N}
     if N >= 2 && _needs_padded_stack(VA.u, N - 1)
-        if dims isa Colon || dims == N
+        if dims == N || (dims isa Colon && VA.u isa AbstractVector)
             return Array(VA)
         end
         return _stack_padded(VA.u, T, Base.front(size(VA)); dims)

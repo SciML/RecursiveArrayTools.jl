@@ -512,6 +512,13 @@ end
     padded = cat([11 13; 12 14; 0 0], [21 0; 22 0; 23 0]; dims = 3)
     @test A[:, :, 1:2] == padded
     @test stack(A) == padded
+
+    A = VectorOfArray(reshape([[11, 12], [21], [31, 32, 33], [41]], 2, 2))
+    padded = stack(reshape([[11, 12, 0], [21, 0, 0], [31, 32, 33], [41, 0, 0]], 2, 2))
+    @test size(padded) == (3, 2, 2)
+    @test stack(A) == padded
+    @test stack(A; dims = 1) == [11 12 0; 21 0 0; 31 32 33; 41 0 0]
+    @test stack(A; dims = 2) == [11 21 31 41; 12 0 32 0; 0 0 33 0]
 end
 
 @testset "Padded rows preserve scalar elements" begin
@@ -588,7 +595,32 @@ end
             counter[] = 0
             A[1:2, 3, 1]
             @test counter[] <= 4
+            for (I, expected) in (
+                    ((2, 3:4, 1), [14, 15]),
+                    ((2, 4:-1:3, 1), [15, 14]),
+                    ((2, 3:4, 1:2), [14 24; 15 25]),
+                )
+                counter[] = 0
+                @test A[I...] == expected
+                @test counter[] <= 8
+            end
         end
+        for A in (VectorOfArray([VectorOfArray(u)]), DiffEqArray([DiffEqArray(u, 1:2)], 1:1))
+            counter[] = 0
+            @test A[1:2, 3, 1, 1] == [13, 14]
+            @test counter[] <= 8
+            counter[] = 0
+            @test A[2, 3:4, 2, 1] == [24, 25]
+            @test counter[] <= 8
+        end
+    end
+    u = [VectorOfArray([[1, 2], [3]]), VectorOfArray([[4, 5, 6]])]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+        @test A[2, 1:2, 1] == [2, 0]
+        @test A[3, 1:2, 1] == [0, 0]
+        @test A[1:3, 1, 2] == [4, 5, 6]
+        @test_throws BoundsError A[4, 1:2, 1]
+        @test_throws BoundsError A[1, 2:3, 1]
     end
 end
 
