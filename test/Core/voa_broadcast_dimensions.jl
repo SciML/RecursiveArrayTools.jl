@@ -1,25 +1,5 @@
 using Test, RecursiveArrayTools, StaticArrays, FastBroadcast, Polyester, StructArrays
 
-# Counts how often the storage behind a slice is looked up.
-struct CountedSlice <: AbstractVector{Int}
-    data::Vector{Int}
-    lookups::Base.RefValue{Int}
-end
-Base.size(x::CountedSlice) = size(x.data)
-Base.getindex(x::CountedSlice, i::Int) = x.data[i]
-Base.setindex!(x::CountedSlice, v, i::Int) = (x.data[i] = v)
-Base.parent(x::CountedSlice) = (x.lookups[] += 1; x.data)
-
-# Counts how often an element of the outer container is read.
-struct CountedOuter <: AbstractVector{AbstractVector{Int}}
-    data::Vector{AbstractVector{Int}}
-    reads::Base.RefValue{Int}
-end
-Base.size(x::CountedOuter) = size(x.data)
-Base.getindex(x::CountedOuter, i::Int) = (x.reads[] += 1; x.data[i])
-Base.setindex!(x::CountedOuter, v, i::Int) = (x.data[i] = v)
-Base.parent(x::CountedOuter) = x.data
-
 struct SizeCountedVectorOfArray <: AbstractVectorOfArray{Float64, 2, Vector{Vector{Float64}}}
     u::Vector{Vector{Float64}}
     size_calls::Base.RefValue{Int}
@@ -95,21 +75,6 @@ end
             expected = Array(v) .+ x
             v .= v .+ x
             @test Array(v) == expected
-        end
-    end
-
-    for (wrap, storage) in (
-            (identity, identity), (SVector{2}, identity), (SVector{2}, StructArray),
-        )
-        make() = VectorOfArray(storage(wrap.([[1, 2], [3, 4], [5, 6]])))
-        v = make()
-        v .= 10 .* view(v, :, 1)
-        @test Array(v) == [10 10 10; 20 20 20]
-
-        if wrap === identity && storage === identity
-            v = make()
-            v .= 10 .* v.u[1]
-            @test Array(v) == [10 10 10; 20 20 20]
         end
     end
 
@@ -200,104 +165,18 @@ end
     end
 
     static_voa() = VectorOfArray([SVector(1, 2), SVector(3, 4), SVector(5, 6)])
-    @testset "FastBroadcast aliased operands, thread=$threaded" for threaded in (false, true)
-        v = static_voa()
-        x = view(v, :, 1)
-        @.. thread = threaded v = 10 * x
-        @test Array(v) == [10 10 10; 20 20 20]
-        v = static_voa()
-        x = view(v, :, 1)
-        @.. thread = threaded v = 10 * x + (x - x)
-        @test Array(v) == [10 10 10; 20 20 20]
-    end
-
-    @testset "shared storage" begin
-        m = reshape([1, 2], 2, 1)
-        a, x = vec(m), vec(m)
-        v = VectorOfArray([a, [3, 4], [5, 6]])
-        v .= 10 .* x
-        @test Array(v) == [10 10 10; 20 20 20]
-
-        v = static_voa()
-        x = VectorOfArray(view(parent(v), [2, 1, 3]))
-        v .= 10 .* x
-        @test Array(v) == [30 10 50; 40 20 60]
-
-        a = [1, 2]
-        v = VectorOfArray([a, a, [3, 4]])
-        v .= 10 .* v
-        @test Array(v) == [10 10 30; 20 20 40]
-
-        u = static_voa().u
-        v = VectorOfArray(view(u, [1, 1, 2]))
-        v .= 10 .* v
-        @test u == [SVector(10, 20), SVector(30, 40), SVector(5, 6)]
-    end
-
-    @testset "shared storage with many slices" begin
-        make() = VectorOfArray([[i, 2i] for i in 1:40])
-        dense = Array(make())
-
-        v = make()
-        x = VectorOfArray(v.u[40:-1:1])
-        v .= 10 .* x
-        @test Array(v) == 10 .* dense[:, 40:-1:1]
-
-        v = make()
-        v.u[40] = v.u[1]
-        v .= 10 .* v
-        @test Array(v) == 10 .* dense[:, [1:39; 1]]
-
-        dest, source = make(), make()
-        dest .= 10 .* source
-        @test Array(dest) == 10 .* dense
-        @test Array(source) == dense
-        dest .= dest .+ source
-        @test Array(dest) == 11 .* dense
-    end
-
-    @testset "alias detection visits each slice a bounded number of times" begin
-        for n in (100, 400)
-            lookups = Ref(0)
-            make() = VectorOfArray([CountedSlice([i, 2i], lookups) for i in 1:n])
-            dest, source = make(), make()
-            dest .= source
-            @test Array(dest) == Array(source)
-            lookups[] = 0
-            dest .= source
-            @test lookups[] <= 4n
-            lookups[] = 0
-            dest .= dest .+ 1
-            @test lookups[] <= 4n
-        end
-    end
-
-    @testset "static slices behind an abstract eltype are read a linear number of times" begin
-        for n in (100, 400)
-            reads = Ref(0)
-            data = AbstractVector{Int}[SVector(i, 2i) for i in 1:n]
-            dest = VectorOfArray(CountedOuter(data, reads))
-            src = VectorOfArray([[3i, 4i] for i in 1:n])
-            dest .= src
-            @test reads[] <= 8n
-            @test data == src.u
-        end
-    end
-
-    # The two rows of column `j` of `x` are both `j`.
-    @testset "repeated destination slot, thread=$threaded" for threaded in (false, true)
-        u = fill(SVector(0, 0), 63)
-        v = VectorOfArray(view(u, [1:63; 1]))
-        x = repeat(reshape(1:64, 1, 64), 2, 1)
-        slower_first(a) = (a == 1 && sleep(0.025); 10a)
-        @.. thread = threaded v = slower_first(x)
-        @test u[1] == SVector(640, 640)
-        @test u[2:63] == [SVector(10i, 10i) for i in 2:63]
-
-        evaluators = Vector{Task}(undef, 64)
-        record(a) = (evaluators[a] = current_task(); 10a)
-        @.. thread = threaded v = record(x)
-        @test all(==(current_task()), evaluators)
+    disjoint_assign!(dest, src) = (dest .= src; nothing)
+    @testset "disjoint assignment does not stage the source, $name" for (name, make) in (
+            ("StructArray of SVector", n -> StructArray([SVector(i, 2i, 3i) for i in 1.0:n])),
+            ("Vector of Vector", n -> [[i, 2i, 3i] for i in 1.0:n]),
+        )
+        n = 1000
+        dest, src = VectorOfArray(make(n)), VectorOfArray(10 .* make(n))
+        disjoint_assign!(dest, src)
+        @test Array(dest) == 10 .* Array(VectorOfArray(make(n)))
+        dest = VectorOfArray(make(n))
+        disjoint_assign!(dest, src)
+        @test @allocated(disjoint_assign!(dest, src)) < 8n
     end
 
     @testset "FastBroadcast rejects mismatched trailing axes, thread=$threaded" for threaded in

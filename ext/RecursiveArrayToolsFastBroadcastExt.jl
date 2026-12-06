@@ -13,8 +13,8 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
         ::Serial, dst::AbstractVectorOfSArray,
         bc::Broadcast.Broadcasted{S}
     ) where {S}
-    if FastBroadcast.use_fast_broadcast(S) &&
-            RecursiveArrayTools.can_materialize_slicewise(dst, bc)
+    if FastBroadcast.use_fast_broadcast(S)
+        RecursiveArrayTools.check_broadcast_destination(dst, bc)
         for i in 1:length(dst.u)
             inner_bc = RecursiveArrayTools.unpack_voa(bc, i, Val(ndims(dst)))
             unpacked = Broadcast.instantiate(
