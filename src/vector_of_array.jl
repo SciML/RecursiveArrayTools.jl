@@ -663,7 +663,27 @@ end
 const _ExplicitSliceIndex = Union{Int, AbstractRange{Int}}
 
 function _can_pad_slice(u, rank)
-    return ndims(u) == rank && all(axis -> first(axis) == 1, axes(u))
+    return u isa AbstractArray && ndims(u) == rank && all(axis -> first(axis) == 1, axes(u))
+end
+
+_within_stored(i::Int, n) = 1 <= i <= n
+_within_stored(r::AbstractRange{Int}, n) = isempty(r) || (1 <= minimum(r) && maximum(r) <= n)
+
+# `checkbounds(Bool, u, ...)` on a nested `AbstractVectorOfArray` calls `size(u)`, which
+# scans every saved state; a selection that fits one stored state is provably in bounds
+# without that scan. Non-array states never pad, so they report in bounds.
+_stored_inbounds(u, indices) = !(u isa AbstractArray) || checkbounds(Bool, u, indices...)
+
+function _stored_inbounds(u::AbstractVectorOfArray{T, N}, indices) where {T, N}
+    if N > 1 && length(indices) == N
+        col = last(indices)
+        if col isa Int && 1 <= col <= length(u.u) && checkbounds(Bool, u.u, col)
+            state = u.u[col]
+            inner = Base.front(indices)
+            all(d -> _within_stored(inner[d], size(state, d)), 1:(N - 1)) && return true
+        end
+    end
+    return checkbounds(Bool, u, indices...)
 end
 
 function _needs_padded_stack(states, rank)
@@ -684,7 +704,7 @@ function _stack_padded(states, ::Type{T}, leading_size; dims = :) where {T}
 end
 
 function _padded_value(u, ::Type{T}, indices) where {T}
-    return checkbounds(Bool, u, indices...) ? u[indices...] : zero(T)
+    return _stored_inbounds(u, indices) ? u[indices...] : zero(T)
 end
 
 _padded_slice(u, ::Type{T}, indices::Tuple{Vararg{Int}}) where {T} =
@@ -698,7 +718,7 @@ function _getindex_single_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     inner_I = Base.front(I)
     u = A.u[last(I)]
     if length(inner_I) == N - 1 && inner_I isa Tuple{Vararg{_ExplicitSliceIndex}} &&
-            !checkbounds(Bool, u, inner_I...) && _can_pad_slice(u, N - 1)
+            !_stored_inbounds(u, inner_I) && _can_pad_slice(u, N - 1)
         checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
         return _padded_slice(u, T, inner_I)
     end
@@ -716,7 +736,7 @@ function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
                 dims = map(length, filter(i -> i isa AbstractRange, inner_I))
                 return Array{T}(undef, dims..., 0)
             end
-            if any(u -> !checkbounds(Bool, u, inner_I...), states) &&
+            if any(u -> !_stored_inbounds(u, inner_I), states) &&
                     all(u -> _can_pad_slice(u, N - 1), states)
                 checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
                 if inner_I isa Tuple{Vararg{Int}}

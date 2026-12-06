@@ -575,3 +575,27 @@ end
     A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
     @test A[2, Bool[true false true; false true false]] == [11, 14, 15]
 end
+
+@testset "Stored slices of nested trajectories do not scan saved history" begin
+    for n in (100, 100_000)
+        u = [VectorOfArray([CountingVec([10k + i, 10k + i + 1]) for i in 1:n]) for k in 1:2]
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            @test A[2, 3, 1:2] == [14, 24]
+            @test A[1:2, 3, 1] == [13, 14]
+            counter[] = 0
+            A[2, 3, 1:2]
+            @test counter[] <= 4
+            counter[] = 0
+            A[1:2, 3, 1]
+            @test counter[] <= 4
+        end
+    end
+end
+
+@testset "Tuple-backed states keep their indexing fallback" begin
+    B = VectorOfArray([(11, 12), (21, 22)], (2, 2))
+    @test B[2, :] == [12, 22]
+    @test B[2, 1:2] == [12, 22]
+    @test B[1:2, 1] == (11, 12)
+    @test B[1:2, 1:2] == [11 21; 12 22]
+end
