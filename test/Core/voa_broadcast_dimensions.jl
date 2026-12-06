@@ -20,7 +20,29 @@ Base.getindex(x::CountedOuter, i::Int) = (x.reads[] += 1; x.data[i])
 Base.setindex!(x::CountedOuter, v, i::Int) = (x.data[i] = v)
 Base.parent(x::CountedOuter) = x.data
 
+struct SizeCountedVectorOfArray <: AbstractVectorOfArray{Float64, 2, Vector{Vector{Float64}}}
+    u::Vector{Vector{Float64}}
+    size_calls::Base.RefValue{Int}
+end
+
+Base.parent(A::SizeCountedVectorOfArray) = A.u
+function Base.size(A::SizeCountedVectorOfArray)
+    A.size_calls[] += 1
+    return (length(first(A.u)), length(A.u))
+end
+
 @testset "VectorOfArray broadcast dimensions" begin
+    @testset "Out-of-place broadcast uses instantiated axes" begin
+        size_calls = Ref(0)
+        v = SizeCountedVectorOfArray([[1.0, 2.0], [3.0, 4.0]], size_calls)
+        bc = Base.Broadcast.broadcasted(-, 1.0, v)
+        instantiated = Base.Broadcast.instantiate(bc)
+        size_calls[] = 0
+        @test Array(copy(instantiated)) == [0.0 -2.0; -1.0 -3.0]
+        @test size_calls[] == 0
+        @test Array(copy(bc)) == [0.0 -2.0; -1.0 -3.0]
+    end
+
     for (wrap, storage) in (
             (identity, identity), (SVector{3}, identity), (MVector{3}, identity),
             (SizedVector{3}, StructArray), (SVector{3}, StructArray), (MVector{3}, StructArray),

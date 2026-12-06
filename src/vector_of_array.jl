@@ -1639,16 +1639,17 @@ end
 
 # Prefer a full-rank operand that spans the combined outer axis, so a singleton
 # wrapped operand cannot determine the result's slice count or parent layout.
-function find_VoA_parent(args, rank, outer_length)
-    fallback = nothing
-    for arg in args
-        (arg isa AbstractDiffEqArray || arg isa AbstractVectorOfArray) || continue
-        operand_rank = ndims(arg)
-        operand_rank == rank || continue
-        parent_value = arg isa AbstractDiffEqArray ? arg.u : parent(arg)
-        length(parent_value) == outer_length && return parent_value
-        fallback === nothing && (fallback = parent_value)
+@inline function find_VoA_parent(args::Tuple{Any, Vararg}, rank, outer_length, fallback = nothing)
+    arg = first(args)
+    if arg isa AbstractVectorOfArray && ndims(arg) == rank
+        storage = arg isa AbstractDiffEqArray ? arg.u : parent(arg)
+        length(storage) == outer_length && return storage
+        fallback = isnothing(fallback) ? storage : fallback
     end
+    return find_VoA_parent(Base.tail(args), rank, outer_length, fallback)
+end
+
+@inline function find_VoA_parent(::Tuple{}, rank, outer_length, fallback)
     fallback === nothing && throw(ArgumentError("broadcast has no full-rank VectorOfArray operand"))
     return fallback
 end
@@ -1784,7 +1785,7 @@ end
 
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})
     bc = Broadcast.flatten(bc)
-    broadcast_axes = axes(Broadcast.instantiate(bc))
+    broadcast_axes = axes(bc)
     outer_length = length(last(broadcast_axes))
     parent = find_VoA_parent(bc.args, ndims(bc), outer_length)
     u = if parent isa AbstractVector
