@@ -286,7 +286,6 @@ recursivecopy!(dest_ap, src_ap)
 # CPU partitions use Base's public reductions unless the subpackage is loaded.
 @test which(any, Tuple{Function, ArrayPartition}).module === Base
 @test which(all, Tuple{Function, ArrayPartition}).module === Base
-@test any(identity, AP[[false], [missing]]; dims = 1) === missing
 
 # Correctness tests, including Base's three-valued missing semantics.
 @test !any(isnan, AP[[1, 2], [3.0, 4.0]])

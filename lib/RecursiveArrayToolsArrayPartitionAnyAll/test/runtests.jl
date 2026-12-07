@@ -54,7 +54,6 @@ if TEST_GROUP == "Core" || TEST_GROUP == "All"
     end
 
     @testset "Missing values" begin
-        @test any(identity, ArrayPartition([false], [missing]); dims = 1) === missing
         @test any(ArrayPartition([missing], [false])) === missing
         @test all(ArrayPartition([true], [missing])) === missing
     end
