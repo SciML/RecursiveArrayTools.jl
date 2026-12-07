@@ -725,10 +725,30 @@ function _getindex_single_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     return u[inner_I...]
 end
 
+const _ScalarRowInteger = Union{
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, BigInt,
+}
+const _ScalarRowReal = Union{
+    _ScalarRowInteger, Float16, Float32, Float64, BigFloat, Rational{<:_ScalarRowInteger},
+}
+const _ScalarRowNumber = Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
+
+# Custom axes and zero-dimensional selections can materialize differently through broadcast and `stack`.
+function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
+    dense_cols = col_idxs isa Union{
+        Colon, Base.OneTo{Int}, UnitRange{Int}, StepRange{Int, Int},
+    } ||
+        (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
+    T = eltype(eltype(A.u))
+    return A.u isa Array{<:Array} && dense_cols && all(idx -> idx isa Int, front) &&
+        isconcretetype(T) && T <: _ScalarRowNumber
+end
+
 function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     inner_I = Base.front(I)
     cols = last(I)
-    states = A.u[cols]
+    numeric_row = _is_numeric_row(A, inner_I, cols)
+    states = !numeric_row ? A.u[cols] : cols isa Colon ? vec(A.u) : view(A.u, cols)
     if N >= 2 && length(inner_I) == N - 1 && cols isa Union{Colon, AbstractRange{Int}}
         if inner_I isa Tuple{Vararg{_ExplicitSliceIndex}}
             if cols isa AbstractRange{Int} && isempty(cols)
@@ -747,6 +767,14 @@ function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
         elseif all(i -> i isa Colon, inner_I) && _needs_padded_stack(states, N - 1)
             return _stack_padded(states, T, Base.front(size(A)))
         end
+    end
+    if numeric_row
+        # `u[inner_I...]` checks the row unless there are no columns to index.
+        if isempty(states) && !isempty(inner_I)
+            row_inds = LinearIndices(Base.front(axes(A)))
+            checkbounds(Bool, row_inds, inner_I...) || throw(BoundsError(A, I))
+        end
+        return [u[inner_I...] for u in states]
     end
     return stack(getindex.(states, tuple.(inner_I)...))
 end
