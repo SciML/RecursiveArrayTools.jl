@@ -1,4 +1,4 @@
-using RecursiveArrayTools, Test
+using RecursiveArrayTools, Test, OffsetArrays
 using RecursiveArrayToolsShorthandConstructors
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
@@ -9,6 +9,7 @@ struct CountingVec{T} <: AbstractVector{T}
 end
 Base.size(c::CountingVec) = (counter[] += 1; size(c.data))
 Base.getindex(c::CountingVec, i::Int) = c.data[i]
+Base.setindex!(c::CountingVec, v, i::Int) = (c.data[i] = v)
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
 struct CountingMatrix <: AbstractMatrix{Int}
@@ -479,6 +480,54 @@ end
     @test_throws BoundsError C0[1, 4]
     @test_throws BoundsError C2[1, 1]
     @test_throws BoundsError C2[1, 6]
+end
+
+@testset "Offset inner arrays use positional indices" begin
+    O = VectorOfArray([OffsetArray([1.0, 2.0, 3.0], 0:2), OffsetArray([4.0, 5.0, 6.0], 0:2)])
+    @test O[1, 1] == 1.0
+    @test O[3, 1] == 3.0
+    @test collect(O) == [1.0 4.0; 2.0 5.0; 3.0 6.0]
+    O[3, 1] = 9.0
+    @test O.u[1][2] == 9.0
+    M = VectorOfArray([OffsetArray(reshape(1:6, 2, 3), -1:0, 4:6)])
+    @test M[2, 3, 1] == 6
+    @test collect(M) == reshape(1:6, 2, 3, 1)
+    R = VectorOfArray([OffsetArray([1.0], -2:-2), OffsetArray([2.0, 3.0], 4:5)])
+    @test R[2, 1] == 0.0
+    @test R[2, 2] == 3.0
+    @test_throws BoundsError O[0, 1]
+    @test_throws BoundsError O[4, 1]
+end
+
+@testset "Mixed-rank inner arrays" begin
+    m = OffsetArray([10 30; 20 40], 2:3, 5:6)
+    a = VectorOfArray(AbstractArray{Int}[[1, 2], m])
+    @test a[1, 2] == 10
+    a[1, 2] = 99
+    @test parent(m) == [99 30; 20 40]
+
+    b = VectorOfArray(AbstractArray{Int}[[1 3; 2 4], [11, 22]])
+    @test b[2, 1, 2] == 22
+    @test b[2, 2, 2] == 0
+    @test collect(b) == reshape([1, 2, 3, 4, 11, 22, 0, 0], 2, 2, 2)
+
+    c = OffsetArray([10 30; 20 40], 0:1, 0:1)
+    d = VectorOfArray(AbstractArray{Int}[[1, 2], c])
+    d[1, 1, 2] = 99
+    @test d[1, 1, 2] == 99
+    @test d[CartesianIndex(1, 1, 2)] == 99
+    @test parent(c) == [10 30; 20 99]
+    @test d.u[1] == [1, 2]
+end
+
+@testset "Nested scalar writes scan the inner wrapper once" begin
+    n = 1000
+    A = VectorOfArray([VectorOfArray([CountingVec(zeros(2)) for _ in 1:n])])
+    counter[] = 0
+    A[2, 7, 1] = 5.0
+    @test A.u[1].u[7].data == [0.0, 5.0]
+    @test sum(sum(v.data) for v in A.u[1].u) == 5.0
+    @test counter[] <= n + 1
 end
 
 @testset "Ragged row, range, and stack padding" begin
