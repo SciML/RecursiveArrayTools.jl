@@ -457,6 +457,12 @@ y = 2 * x
     @test D[2, :] == [D.u[j][2] for j in 1:n]
     @test D[1, 1:10] == [D.u[j][1] for j in 1:10]
 
+    get_short_row(A) = A[2, 1:10]
+    for X in (A, D)
+        get_short_row(X)
+        @test (@allocated get_short_row(X)) < 200 # 10 Float64s and the array itself
+    end
+
     for X in (A, D), cols in (1:0, Int[], falses(n))
         @test same(X[2, cols], Float64[])
         @test_throws BoundsError X[0, cols]

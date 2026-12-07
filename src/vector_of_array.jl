@@ -731,6 +731,7 @@ const _ScalarRowInteger = Union{
 const _ScalarRowReal = Union{
     _ScalarRowInteger, Float16, Float32, Float64, BigFloat, Rational{<:_ScalarRowInteger},
 }
+const _ScalarRowNumber = Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
 
 # Custom axes and zero-dimensional selections can materialize differently through broadcast and `stack`.
 function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
@@ -740,7 +741,7 @@ function _is_numeric_row(A::AbstractVectorOfArray, front, col_idxs)
         (col_idxs isa Union{Array{Int}, Array{Bool}, BitArray} && ndims(col_idxs) > 0)
     T = eltype(eltype(A.u))
     return A.u isa Array{<:Array} && dense_cols && all(idx -> idx isa Int, front) &&
-        isconcretetype(T) && T <: Union{_ScalarRowReal, Complex{<:_ScalarRowReal}}
+        isconcretetype(T) && T <: _ScalarRowNumber
 end
 
 function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
