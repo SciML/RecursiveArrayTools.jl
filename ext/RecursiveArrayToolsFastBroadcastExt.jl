@@ -14,7 +14,11 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
         bc::Broadcast.Broadcasted{S}
     ) where {S}
     if FastBroadcast.use_fast_broadcast(S)
-        RecursiveArrayTools.check_broadcast_destination(dst, bc)
+        if RecursiveArrayTools.check_broadcast_destination(dst, bc)
+            copied = RecursiveArrayTools.copy_reused_sources(bc, Val(ndims(dst)))
+            FastBroadcast.fast_materialize!(Serial(), dst, copied)
+            return dst
+        end
         for i in 1:length(dst.u)
             inner_bc = RecursiveArrayTools.unpack_voa(bc, i, Val(ndims(dst)))
             unpacked = Broadcast.instantiate(

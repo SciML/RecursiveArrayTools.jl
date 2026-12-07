@@ -24,7 +24,11 @@ end
         bc::Broadcast.Broadcasted{S}
     ) where {S}
     if FastBroadcast.use_fast_broadcast(S)
-        RecursiveArrayTools.check_broadcast_destination(dst, bc)
+        if RecursiveArrayTools.check_broadcast_destination(dst, bc)
+            copied = RecursiveArrayTools.copy_reused_sources(bc, Val(ndims(dst)))
+            _polyester_fast_materialize!(dst, copied)
+            return dst
+        end
         @batch for i in 1:length(dst.u)
             dst.u[i] = materialize_inner(dst.u[i], bc, i, Val(ndims(dst)))
         end
