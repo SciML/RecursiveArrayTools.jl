@@ -82,6 +82,40 @@ end
     @test x[1] == 99.0
 end
 
+@testset "NamedArrayPartition similar with nested partitions" begin
+    x = NamedArrayPartition(a = ArrayPartition(zeros(2)), b = zeros(3))
+
+    for (result, T) in (
+            (similar(x, (2,)), Float64),
+            (similar(x, 2), Float64),
+            (similar(x, Int, (2,)), Int),
+            (similar(x, Int, 2), Int),
+        )
+        @test result isa ArrayPartition{T}
+        @test axes(result) == (Base.OneTo(2),)
+        @test !hasproperty(result, :b)
+    end
+
+    for (result, T) in (
+            (similar(x, (5,)), Float64),
+            (similar(x, 5), Float64),
+            (similar(x, Int, (5,)), Int),
+            (similar(x, Int, 5), Int),
+        )
+        @test result isa NamedArrayPartition{T}
+        @test axes(result) == (Base.OneTo(5),)
+        @test propertynames(result) == (:a, :b)
+        @test result.a isa ArrayPartition{T}
+        @test axes(result.a) == axes(x.a)
+        @test eltype(result.b) == T
+        @test axes(result.b) == axes(x.b)
+    end
+
+    @test similar(x, (2, 3)) isa Matrix{Float64}
+    @test axes(similar(x, Int, 2, 3)) == (Base.OneTo(2), Base.OneTo(3))
+    @test similar(x, Int, 2, 3) isa Matrix{Int}
+end
+
 @testset "NamedArrayPartition broadcast instantiates partition Broadcasted" begin
     # Mirrors the same fix in ArrayPartition broadcast: copyto! unpacks each partition's
     # slice of the Broadcasted tree without recomputing its axes (unpack drops them), so
