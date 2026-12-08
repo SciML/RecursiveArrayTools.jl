@@ -5,6 +5,10 @@ Wrap arrays with potentially different types as one linear `AbstractVector`. Ind
 traverses the partitions in order, while broadcasting operates partition-by-partition
 without losing the individual array types.
 
+With KernelAbstractions loaded, `get_backend(A)` returns the common backend of
+the array leaves, including leaves in nested partitions. Scalar leaves are ignored.
+A partition with incompatible backends or no array leaves throws an `ArgumentError`.
+
 # Arguments
 
 - `parts...`: arrays or scalar values to store as the partitions.
@@ -597,6 +601,200 @@ end
 
 ## Linear Algebra
 
+const PartitionNormReal = Union{Integer, Rational, Float16, Float32, Float64, BigFloat}
+const PartitionNormNumber = Union{PartitionNormReal, Complex{<:PartitionNormReal}}
+
+_is_gpu_partition(x) = x isa GPUArraysCore.AnyGPUArray
+_is_gpu_partition(x::ArrayPartition) = any(_is_gpu_partition, x.x)
+
+_host_partition(x) = x
+_host_partition(x::GPUArraysCore.AnyGPUArray) = Array(x)
+function _host_partition(x::ArrayPartition{T}) where {T}
+    parts = map(_host_partition, x.x)
+    return ArrayPartition{T, typeof(parts)}(parts)
+end
+
+_partition_leaves(x) = (x,)
+_partition_leaves(x::ArrayPartition) =
+    mapreduce(_partition_leaves, (a, b) -> (a..., b...), x.x; init = ())
+
+_partition_pow(v, q) = isone(q) ? v : q == 2 ? abs2(v) : v^q
+_partition_root(v, q) = isone(q) ? v : q == 2 ? sqrt(v) : v^inv(q)
+
+# Each leaf is summarized as `(scale, sum((abs(v) / scale)^p))` in a type its storage
+# supports, so a narrow leaf cannot overflow before the host combines the summaries.
+function _partition_norm_summary(x, ::Type{W}, p) where {W}
+    S = real(W)
+    magnitude(v) = abs(convert(W, v))
+    pick = p > 0 ? max : min
+    identity = p > 0 ? zero(S) : S(Inf)
+    isempty(x) && return (identity, zero(S))
+    scale = mapreduce(magnitude, pick, x; init = identity)
+    (iszero(scale) || !isfinite(scale) || isinf(p)) && return (scale, zero(scale))
+    q = convert(S, p)
+    sums = mapreduce(v -> _partition_pow(magnitude(v) / scale, q), +, x; init = zero(scale))
+    return (scale, sums)
+end
+
+_partition_leaf_worktype(x) =
+    promote_type(_is_gpu_partition(x) ? Float32 : Float64, float(eltype(x)))
+
+function _partition_norm_abs_sum(x, ::Type{W}) where {W}
+    init = zero(real(W))
+    isempty(x) && return init
+    return mapreduce(v -> abs(convert(W, v)), +, x; init)
+end
+
+_partition_norm_sum(partials, ::Type{W}) where {W} = sum(s -> convert(W, s), partials)
+
+function _partition_norm_combine(summaries, p, ::Type{W}) where {W}
+    scale = mapreduce(s -> convert(W, first(s)), p > 0 ? max : min, summaries)
+    (iszero(scale) || !isfinite(scale) || isinf(p)) && return scale
+    q = convert(W, p)
+    sums = sum(s -> last(s) * _partition_pow(first(s) / scale, q), summaries)
+    return scale * _partition_root(sums, q)
+end
+
+function _partition_norm(parts, p)
+    R = real(promote_type(map(x -> float(eltype(x)), parts)...))
+    return _partition_norm(parts, p, R)
+end
+
+function _partition_norm(parts, p, ::Type{R}) where {R}
+    worktypes = map(x -> promote_type(_partition_leaf_worktype(x), R), parts)
+    # GPU backends do not share a common interface for wider arithmetic.
+    parts = map(parts, worktypes) do x, W
+        return W === _partition_leaf_worktype(x) ? x : _host_partition(x)
+    end
+    if isone(p)
+        partials = map((x, W) -> _partition_norm_abs_sum(x, W), parts, worktypes)
+        if all(isfinite, partials)
+            W = promote_type(map(typeof, partials)...)
+            return convert(R, _partition_norm_sum(partials, W))
+        end
+    end
+    summaries = map((x, W) -> _partition_norm_summary(x, W, p), parts, worktypes)
+    W = promote_type(map(s -> typeof(first(s)), summaries)...)
+    return convert(R, _partition_norm_combine(summaries, p, W))
+end
+
+function _partition_norm_supported(parts)
+    return all(parts) do x
+        T = eltype(x)
+        isconcretetype(T) && T <: PartitionNormNumber
+    end
+end
+
+function _gpu_partition_norm(A, p)
+    isempty(A) && return float(norm(zero(eltype(A))))
+    if p isa Union{PartitionNormReal, Irrational} && (p >= 1 || p < -1)
+        parts = _partition_leaves(A)
+        if _partition_norm_supported(parts)
+            return _partition_norm(parts, p)
+        end
+        nonempty = filter(!isempty, parts)
+        if _partition_norm_supported(nonempty)
+            return _partition_norm(nonempty, p)
+        end
+    end
+    return invoke(norm, Tuple{Any, Real}, _host_partition(A), p)
+end
+
+_has_empty_norm_leaf(x) = isempty(x)
+_has_empty_norm_leaf(x::ArrayPartition) = any(_has_empty_norm_leaf, x.x)
+
+Base.@constprop :aggressive @noinline function _cpu_norm_empty_blocks(A, p)
+    isempty(A) && return float(norm(zero(eltype(A))))
+    parts = _partition_leaves(A)
+    if p isa Union{PartitionNormReal, Irrational} && (p >= 1 || p < -1) &&
+            _partition_norm_supported(parts)
+        return _partition_norm(parts, p)
+    end
+    nonempty = ArrayPartition(filter(!isempty, parts))
+    return invoke(norm, Tuple{Any, Real}, nonempty, p)
+end
+
+# LinearAlgebra can start directly in the first block when all blocks are nonempty.
+struct NonemptyPartitionNormInput{A <: ArrayPartition}
+    partition::A
+end
+
+Base.length(A::NonemptyPartitionNormInput) = length(A.partition)
+Base.isempty(::NonemptyPartitionNormInput) = false
+Base.eltype(A::NonemptyPartitionNormInput) = eltype(A.partition)
+Base.mapreduce(f, op, A::NonemptyPartitionNormInput) = mapreduce(f, op, A.partition)
+
+function Base.iterate(A::NonemptyPartitionNormInput)
+    value, state = iterate(first(A.partition.x))::Tuple
+    return value, (1, state)
+end
+
+Base.iterate(A::NonemptyPartitionNormInput, state) = iterate(A.partition, state)
+
+_nonempty_norm_input(A) = A
+function _nonempty_norm_input(
+        A::ArrayPartition{
+            <:Any, <:Tuple{
+                Array{<:Union{Float32, Float64}}, Vararg{Array{<:Union{Float32, Float64}}},
+            },
+        }
+    )
+    return NonemptyPartitionNormInput(A)
+end
+
+function LinearAlgebra.norm(A::ArrayPartition)
+    _is_gpu_partition(A) && return _gpu_partition_norm(A, 2)
+    _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, 2)
+    # Older compilers box elements when iterating across heterogeneous CPU blocks.
+    @static if VERSION < v"1.12"
+        parts = _partition_leaves(A)
+        if _partition_norm_supported(parts) && !all(x -> eltype(x) === eltype(first(parts)), parts)
+            return _partition_norm(parts, 2)
+        end
+        return invoke(norm, Tuple{Any, Real}, _nonempty_norm_input(A), 2)
+    else
+        return invoke(norm, Tuple{Any}, _nonempty_norm_input(A))
+    end
+end
+
+Base.@constprop :aggressive function LinearAlgebra.norm(A::ArrayPartition, p::Real)
+    p == 2 && return norm(A)
+    _is_gpu_partition(A) && return _gpu_partition_norm(A, p)
+    _has_empty_norm_leaf(A) && return _cpu_norm_empty_blocks(A, p)
+    return invoke(norm, Tuple{Any, Real}, _nonempty_norm_input(A), p)
+end
+
+function LinearAlgebra.dot(A::ArrayPartition{T}, B::ArrayPartition) where {T}
+    if !any(_is_gpu_partition, A.x) && !any(_is_gpu_partition, B.x)
+        # Preserve the scalar products and accumulation order of the flattened vector.
+        return invoke(dot, Tuple{AbstractArray, AbstractArray}, A, B)
+    end
+
+    lx = length(A)
+    ly = length(B)
+    lx == ly || throw(
+        DimensionMismatch(
+            "first array has length $lx which does not match the length of the second, $ly."
+        )
+    )
+    isempty(A) && return zero(dot(zero(eltype(A)), zero(eltype(B))))
+
+    a = filter(!isempty, A.x)
+    b = filter(!isempty, B.x)
+    if T <: Union{Float32, Float64, ComplexF32, ComplexF64} && length(a) == length(b) &&
+            all(
+            map(a, b) do x, y
+                x isa GPUArraysCore.AbstractGPUArray{T} &&
+                    y isa typeof(x) && length(x) == length(y)
+            end
+        )
+        result = mapreduce(((x, y),) -> dot(vec(x), vec(y)), +, zip(a, b))
+        isfinite(result) && return result
+    end
+
+    return invoke(dot, Tuple{AbstractArray, AbstractArray}, _host_partition(A), _host_partition(B))
+end
+
 function ArrayInterface.zeromatrix(A::ArrayPartition)
     # Use foldl with explicit init to preserve array type (important for GPU arrays)
     # Starting with vec of first element ensures the result type matches the input
@@ -780,10 +978,3 @@ A == ArrayPartition([1, 2], [3.0, 4.0])
 ```
 """
 struct AP end
-
-# Optimized partition-level any/all for ArrayPartition lives in
-# RecursiveArrayToolsArrayPartitionAnyAll to avoid ~780 invalidations.
-# Without the extension, any/all uses the AbstractArray element-by-element
-# fallback, which triggers scalar indexing errors on GPU arrays.
-# Load the subpackage to fix:
-#     using RecursiveArrayToolsArrayPartitionAnyAll
