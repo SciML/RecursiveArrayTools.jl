@@ -208,6 +208,28 @@ end
         end
     end
 
+    @testset "wrapped view of a destination slice" for wrap in (identity, SVector{2})
+        make() = VectorOfArray([wrap([1, 2]), wrap([3, 4]), wrap([5, 6])])
+        for source in (
+                v -> reshape(view(v, :, 1), 2, 1),
+                v -> transpose(reshape(view(v, :, 1), 1, 2)),
+                v -> view(PermutedDimsArray(reshape(view(v, :, 1), 1, 2), (2, 1)), :, :),
+            )
+            v = make()
+            x = source(v)
+            v .= 10 .* x
+            @test Array(v) == [10 10 10; 20 20 20]
+            if wrap !== identity
+                for threaded in (false, true)
+                    v = make()
+                    x = source(v)
+                    @.. thread = threaded v = 10 * x
+                    @test Array(v) == [10 10 10; 20 20 20]
+                end
+            end
+        end
+    end
+
     @testset "lower-rank wrapped source stored in the destination" begin
         v = VectorOfArray([[1 3; 2 4], [5 7; 6 8], [9 11; 10 12]])
         columns = VectorOfArray([view(v.u[1], :, 1), view(v.u[1], :, 2)])

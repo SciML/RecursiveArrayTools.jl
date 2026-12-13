@@ -1790,6 +1790,8 @@ end
 # `Base.unalias` returns `x` itself unless `x` shares memory with its first argument.
 shares_storage(u, x) = false
 function shares_storage(u, x::AbstractArray)
+    p = parent(x)
+    p === x || !shares_storage(u, p) || return true
     Base.unalias(u, x) === x || return true
     return any(u) do slice
         slice isa AbstractVectorOfArray ? shares_storage(slice.u, x) :
@@ -1801,10 +1803,6 @@ end
 function shares_storage(u, x::AbstractVectorOfArray)
     return shares_storage(u, x.u) || any(v -> shares_storage(u, v), x.u)
 end
-function shares_storage(u, x::SubArray{<:Any, <:Any, <:AbstractVectorOfArray})
-    return shares_storage(u, parent(x))
-end
-
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})
     bc = Broadcast.flatten(bc)
     broadcast_axes = axes(bc)
