@@ -569,7 +569,10 @@ end
         bc::Broadcast.Broadcasted{ArrayPartitionStyle{Style}},
         i
     ) where {Style <: Broadcast.DefaultArrayStyle}
-    return Broadcast.Broadcasted{Style}(bc.f, unpack_args(i, bc.args))
+    unpacked = Broadcast.Broadcasted(bc.f, unpack_args(i, bc.args))
+    # The outer style describes all siblings. A nested partition needs its own style.
+    return unpacked.style isa ArrayPartitionStyle ? unpacked :
+        Broadcast.Broadcasted{Style}(unpacked.f, unpacked.args)
 end
 @inline unpack(x, ::Any) = x
 @inline unpack(x::ArrayPartition, i) = x.x[i]

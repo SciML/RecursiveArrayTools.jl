@@ -1,4 +1,5 @@
 using RecursiveArrayTools, Zygote, ForwardDiff, ReverseDiff, Test
+using LinearAlgebra: norm
 using Zygote: ChainRulesCore
 
 function loss(x)
@@ -91,6 +92,13 @@ voa_gs, = Zygote.gradient(voa) do x
     sum(sum.(x.u))
 end
 @test voa_gs isa RecursiveArrayTools.VectorOfArray
+
+@testset "Nested ArrayPartition norm adjoint" begin
+    x = ArrayPartition(ArrayPartition([3.0 0.0], [0.0 4.0]), [0.0])
+    g, = Zygote.gradient(norm, x)
+    @test g isa typeof(x)
+    @test collect(g) ≈ [0.6, 0.0, 0.0, 0.8, 0.0]
+end
 
 # issue #595: `sum(::VectorOfArray)` must not assert the element type, which
 # discarded ReverseDiff's `TrackedReal` origin and threw a `TypeError`.

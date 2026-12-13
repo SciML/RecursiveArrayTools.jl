@@ -11,6 +11,12 @@ Base.size(c::CountingVec) = (counter[] += 1; size(c.data))
 Base.getindex(c::CountingVec, i::Int) = c.data[i]
 Base.IndexStyle(::Type{<:CountingVec}) = IndexLinear()
 
+struct CountingMatrix <: AbstractMatrix{Int}
+    data::Matrix{Int}
+end
+Base.size(c::CountingMatrix) = (counter[] += 1; size(c.data))
+Base.getindex(c::CountingMatrix, i::Int, j::Int) = c.data[i, j]
+
 # A vector whose own indices do not start at 1, e.g. `OffsetVec(v, -1)` has
 # axes `0:length(v)-1`, like `OffsetArrays.OffsetArray(v, 0:length(v)-1)`.
 struct OffsetVec{T} <: AbstractVector{T}
@@ -473,4 +479,155 @@ end
     @test_throws BoundsError C0[1, 4]
     @test_throws BoundsError C2[1, 1]
     @test_throws BoundsError C2[1, 6]
+end
+
+@testset "Ragged row, range, and stack padding" begin
+    u = [[11, 12], [21], [31, 32, 33]]
+    dense = [11 21 31; 12 0 32; 0 0 33]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3))
+        @test A[2, 2] == 0
+        @test A[2, :] == [12, 0, 32]
+        @test A[2, 1:3] == [12, 0, 32]
+        @test A[1:3, 2] == [21, 0, 0]
+        @test A[3:-1:1, 2:-1:1] == [0 0; 0 12; 21 11]
+        @test stack(A) == dense
+        @test stack(A; dims = 1) == permutedims(dense)
+        @test stack(A; dims = 2) == dense
+        @test_throws BoundsError A[4, :]
+        @test_throws BoundsError A[2, 1:4]
+        @test_throws BoundsError A[1:4, 2]
+    end
+
+    A = VectorOfArray([[11, 12], Int[], [31]])
+    @test A[2, :] == [12, 0, 0]
+    @test A[1:2, 2] == [0, 0]
+    @test A[:, :] == [11 0 31; 12 0 0]
+
+    states = [[11 13; 12 14], reshape([21, 22, 23], 3, 1)]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test A[2, 2, :] == [14, 0]
+        @test A[1:2, 1:2, 2] == [21 0; 22 0]
+    end
+    A = VectorOfArray(states)
+    padded = cat([11 13; 12 14; 0 0], [21 0; 22 0; 23 0]; dims = 3)
+    @test A[:, :, 1:2] == padded
+    @test stack(A) == padded
+
+    A = VectorOfArray(reshape([[11, 12], [21], [31, 32, 33], [41]], 2, 2))
+    padded = stack(reshape([[11, 12, 0], [21, 0, 0], [31, 32, 33], [41, 0, 0]], 2, 2))
+    @test size(padded) == (3, 2, 2)
+    @test stack(A) == padded
+    @test stack(A; dims = 1) == [11 12 0; 21 0 0; 31 32 33; 41 0 0]
+    @test stack(A; dims = 2) == [11 21 31 41; 12 0 32 0; 0 0 33 0]
+end
+
+@testset "Padded rows preserve scalar elements" begin
+    u = [[SVector(11, 12), SVector(13, 14)], [SVector(21, 22)], [SVector(31, 32), SVector(33, 34)]]
+    expected = [SVector(13, 14), SVector(0, 0), SVector(33, 34)]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3)), cols in (:, 1:3)
+        row = A[2, cols]
+        @test row == expected
+        @test ndims(row) == 1
+        @test eltype(row) === SVector{2, Int}
+    end
+
+    T = Union{Missing, Float64}
+    v = [T[1.0, missing], T[3.0], T[4.0, 5.0]]
+    for A in (VectorOfArray(v), DiffEqArray(v, 1:3)), cols in (:, 1:3)
+        @test isequal(A[2, cols], T[missing, 0.0, 5.0])
+    end
+end
+
+@testset "Empty state ranges preserve typed slice dimensions and bounds" begin
+    u = [[11, 12], [21], [31, 32, 33]]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:3))
+        @test A[2, 1:0] isa Vector{Int}
+        @test isempty(A[2, 1:0])
+        @test A[1:3, 1:0] isa Matrix{Int}
+        @test size(A[1:3, 1:0]) == (3, 0)
+        @test_throws BoundsError A[4, 1:0]
+    end
+
+    states = [[11 13; 12 14], reshape([21, 22, 23], 3, 1)]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:2))
+        @test size(A[2, 1:2, 1:0]) == (2, 0)
+        @test size(A[1:3, 1, 1:0]) == (3, 0)
+        @test size(A[1:3, 1:2, 1:0]) == (3, 2, 0)
+    end
+end
+
+@testset "Stored slices use the selected states" begin
+    for n in (100, 100_000)
+        u = fill(CountingMatrix([4 6; 5 7]), n)
+        V = VectorOfArray(u)
+        D = DiffEqArray(u, 1:n)
+        counter[] = 0
+        @test V[:, :, 50:59] == repeat([4 6; 5 7]; outer = (1, 1, 10))
+        @test counter[] <= 100
+        counter[] = 0
+        @test D[:, 1, 50:59] == repeat([4, 5], 1, 10)
+        @test counter[] <= 100
+    end
+
+    strings = [reshape(["a", "b"], 2, 1), reshape(["c", "d", "e"], 3, 1)]
+    @test VectorOfArray(strings)[:, :, 1:1] == reshape(["a", "b"], 2, 1, 1)
+    @test VectorOfArray(strings)[:, :, 1] == reshape(["a", "b"], 2, 1)
+    for A in (VectorOfArray(strings), DiffEqArray(strings, 1:2))
+        @test A[:, 1, 1:1] == reshape(["a", "b"], 2, 1)
+    end
+    u = [[11, 12], [21, 22, 23]]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+        @test A[[true, false], 1:1] == reshape([11], 1, 1)
+    end
+    A = VectorOfArray(reshape([[i, i + 10] for i in 1:6], 2, 3))
+    @test A[2, Bool[true false true; false true false]] == [11, 14, 15]
+end
+
+@testset "Stored slices of nested trajectories do not scan saved history" begin
+    for n in (100, 100_000)
+        u = [VectorOfArray([CountingVec([10k + i, 10k + i + 1]) for i in 1:n]) for k in 1:2]
+        for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+            @test A[2, 3, 1:2] == [14, 24]
+            @test A[1:2, 3, 1] == [13, 14]
+            counter[] = 0
+            A[2, 3, 1:2]
+            @test counter[] <= 4
+            counter[] = 0
+            A[1:2, 3, 1]
+            @test counter[] <= 4
+            for (I, expected) in (
+                    ((2, 3:4, 1), [14, 15]),
+                    ((2, 4:-1:3, 1), [15, 14]),
+                    ((2, 3:4, 1:2), [14 24; 15 25]),
+                )
+                counter[] = 0
+                @test A[I...] == expected
+                @test counter[] <= 8
+            end
+        end
+        for A in (VectorOfArray([VectorOfArray(u)]), DiffEqArray([DiffEqArray(u, 1:2)], 1:1))
+            counter[] = 0
+            @test A[1:2, 3, 1, 1] == [13, 14]
+            @test counter[] <= 8
+            counter[] = 0
+            @test A[2, 3:4, 2, 1] == [24, 25]
+            @test counter[] <= 8
+        end
+    end
+    u = [VectorOfArray([[1, 2], [3]]), VectorOfArray([[4, 5, 6]])]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:2))
+        @test A[2, 1:2, 1] == [2, 0]
+        @test A[3, 1:2, 1] == [0, 0]
+        @test A[1:3, 1, 2] == [4, 5, 6]
+        @test_throws BoundsError A[4, 1:2, 1]
+        @test_throws BoundsError A[1, 2:3, 1]
+    end
+end
+
+@testset "Tuple-backed states keep their indexing fallback" begin
+    B = VectorOfArray([(11, 12), (21, 22)], (2, 2))
+    @test B[2, :] == [12, 22]
+    @test B[2, 1:2] == [12, 22]
+    @test B[1:2, 1] == (11, 12)
+    @test B[1:2, 1:2] == [11 21; 12 22]
 end
