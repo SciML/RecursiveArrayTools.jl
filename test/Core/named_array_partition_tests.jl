@@ -82,6 +82,33 @@ end
     @test x[1] == 99.0
 end
 
+@testset "NamedArrayPartition similar with flat partitions" begin
+    mutable struct SizeCountingVector <: AbstractVector{Float64}
+        data::Vector{Float64}
+        size_queries::Int
+    end
+    function Base.size(v::SizeCountingVector)
+        v.size_queries += 1
+        return size(v.data)
+    end
+
+    second = SizeCountingVector(zeros(3), 0)
+    x = NamedArrayPartition(a = zeros(2), b = second)
+    for dims in ((2,), (2, 3))
+        second.size_queries = 0
+        @test size(similar(x, dims)) == dims
+        @test second.size_queries <= 1
+
+        second.size_queries = 0
+        @test size(similar(x, Int, dims)) == dims
+        @test second.size_queries <= 1
+    end
+
+    x = NamedArrayPartition(a = zeros(2), b = zeros(3))
+    @test (@inferred typeof(similar(x)) similar(x, (2,))) isa Vector{Float64}
+    @test (@inferred typeof(similar(x, Int)) similar(x, Int, (2,))) isa Vector{Int}
+end
+
 @testset "NamedArrayPartition similar with nested partitions" begin
     x = NamedArrayPartition(a = ArrayPartition(zeros(2)), b = zeros(3))
 

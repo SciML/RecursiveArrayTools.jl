@@ -65,7 +65,7 @@ end
 # Only matching dimensions preserve the outer partition layout and its names.
 function Base.similar(A::NamedArrayPartition, dims::NTuple{N, Int}) where {N}
     dims == size(A) && return similar(A)
-    return similar(ArrayPartition(A), dims)
+    return similar(ArrayPartition(A).x[1], eltype(A), dims)
 end
 
 # similar array partition of common type
@@ -77,7 +77,7 @@ end
 
 function Base.similar(A::NamedArrayPartition, ::Type{T}, dims::NTuple{N, Int}) where {T, N}
     dims == size(A) && return similar(A, T)
-    return similar(ArrayPartition(A), T, dims)
+    return similar(ArrayPartition(A).x[1], T, dims)
 end
 
 # similar array partition with different types
