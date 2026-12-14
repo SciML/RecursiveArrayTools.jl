@@ -37,10 +37,7 @@ for (type, N_expr) in [
             bc::$type
         )
         bc = Broadcast.flatten(bc)
-        if RecursiveArrayTools.check_broadcast_destination(dest, bc)
-            copyto!(dest, RecursiveArrayTools.copy_reused_sources(bc, Val(ndims(dest))))
-            return dest
-        end
+        RecursiveArrayTools.check_broadcast_destination(dest, bc)
         N = $N_expr
         @inbounds for i in 1:N
             dest_i = dest.u[i]

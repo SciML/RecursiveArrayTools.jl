@@ -1751,57 +1751,12 @@ end
     return fallback
 end
 
-# Throws `DimensionMismatch` unless `bc` broadcasts to the axes of `dest`. Returns whether
-# writing the slices of `dest` would change a source that every slice reads.
+# Throws `DimensionMismatch` unless `bc` broadcasts to the axes of `dest`.
 @inline function check_broadcast_destination(
         dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted
     )
     Broadcast.instantiate(Broadcast.Broadcasted(bc.f, bc.args, axes(dest)))
-    return length(dest.u) > 1 && overwrites_source(dest.u, bc, Val(ndims(dest)))
-end
-
-@inline overwrites_source(u, bc::Broadcast.Broadcasted, n) = any_overwrites(u, n, bc.args)
-@inline overwrites_source(u, x, n) = false
-@inline function overwrites_source(u, x::AbstractArray, n)
-    return is_reused(x, n) && shares_storage(u, x)
-end
-@inline function any_overwrites(u, n, args::Tuple)
-    return overwrites_source(u, args[1], n) || any_overwrites(u, n, Base.tail(args))
-end
-@inline any_overwrites(u, n, ::Tuple{}) = false
-
-function copy_reused_sources(bc::Broadcast.Broadcasted{S}, n) where {S}
-    args = map(arg -> copy_reused_sources(arg, n), bc.args)
-    return Broadcast.Broadcasted{S}(bc.f, args, bc.axes)
-end
-copy_reused_sources(x, n) = x
-copy_reused_sources(x::AbstractArray, n) = is_reused(x, n) ? detached_copy(x) : x
-
-# `copy` of a `VectorOfArray` shares the inner arrays.
-detached_copy(x) = copy(x)
-detached_copy(x::AbstractVectorOfArray) = VectorOfArray(map(detached_copy, x.u))
-
-# Whether every destination slice reads the same entries of `x`.
-is_reused(x::AbstractArray{T, M}, ::Val{N}) where {T, M, N} = M < N || size(x, N) == 1
-function is_reused(x::AbstractVectorOfArray{T, M}, ::Val{N}) where {T, M, N}
-    return M == N ? length(x.u) == 1 : M < N || size(x, N) == 1
-end
-
-# `Base.unalias` returns `x` itself unless `x` shares memory with its first argument.
-shares_storage(u, x) = false
-function shares_storage(u, x::AbstractArray)
-    p = parent(x)
-    p === x || !shares_storage(u, p) || return true
-    Base.unalias(u, x) === x || return true
-    return any(u) do slice
-        slice isa AbstractVectorOfArray ? shares_storage(slice.u, x) :
-            Base.unalias(slice, x) !== x
-    end
-end
-# `Base.unalias` cannot see through a `VectorOfArray`, and a `StructArray` container
-# returns copies of its elements, so compare both the container and the elements.
-function shares_storage(u, x::AbstractVectorOfArray)
-    return shares_storage(u, x.u) || any(v -> shares_storage(u, v), x.u)
+    return nothing
 end
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})
     bc = Broadcast.flatten(bc)
@@ -1832,10 +1787,7 @@ for (type, N_expr) in [
             bc::$type
         )
         bc = Broadcast.flatten(bc)
-        if check_broadcast_destination(dest, bc)
-            copyto!(dest, copy_reused_sources(bc, Val(ndims(dest))))
-            return dest
-        end
+        check_broadcast_destination(dest, bc)
         N = $N_expr
         @inbounds for i in 1:N
             # Use dest.u[i] directly to get the actual inner array without
