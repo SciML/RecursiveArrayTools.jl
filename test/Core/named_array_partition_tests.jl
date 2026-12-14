@@ -82,6 +82,67 @@ end
     @test x[1] == 99.0
 end
 
+@testset "NamedArrayPartition similar with flat partitions" begin
+    mutable struct SizeCountingVector <: AbstractVector{Float64}
+        data::Vector{Float64}
+        size_queries::Int
+    end
+    function Base.size(v::SizeCountingVector)
+        v.size_queries += 1
+        return size(v.data)
+    end
+
+    second = SizeCountingVector(zeros(3), 0)
+    x = NamedArrayPartition(a = zeros(2), b = second)
+    for dims in ((2,), (2, 3))
+        second.size_queries = 0
+        @test size(similar(x, dims)) == dims
+        @test second.size_queries <= 1
+
+        second.size_queries = 0
+        @test size(similar(x, Int, dims)) == dims
+        @test second.size_queries <= 1
+    end
+
+    x = NamedArrayPartition(a = zeros(2), b = zeros(3))
+    @test (@inferred typeof(similar(x)) similar(x, (2,))) isa Vector{Float64}
+    @test (@inferred typeof(similar(x, Int)) similar(x, Int, (2,))) isa Vector{Int}
+end
+
+@testset "NamedArrayPartition similar with nested partitions" begin
+    x = NamedArrayPartition(a = ArrayPartition(zeros(2)), b = zeros(3))
+
+    for (result, T) in (
+            (similar(x, (2,)), Float64),
+            (similar(x, 2), Float64),
+            (similar(x, Int, (2,)), Int),
+            (similar(x, Int, 2), Int),
+        )
+        @test result isa ArrayPartition{T}
+        @test axes(result) == (Base.OneTo(2),)
+        @test !hasproperty(result, :b)
+    end
+
+    for (result, T) in (
+            (similar(x, (5,)), Float64),
+            (similar(x, 5), Float64),
+            (similar(x, Int, (5,)), Int),
+            (similar(x, Int, 5), Int),
+        )
+        @test result isa NamedArrayPartition{T}
+        @test axes(result) == (Base.OneTo(5),)
+        @test propertynames(result) == (:a, :b)
+        @test result.a isa ArrayPartition{T}
+        @test axes(result.a) == axes(x.a)
+        @test eltype(result.b) == T
+        @test axes(result.b) == axes(x.b)
+    end
+
+    @test similar(x, (2, 3)) isa Matrix{Float64}
+    @test axes(similar(x, Int, 2, 3)) == (Base.OneTo(2), Base.OneTo(3))
+    @test similar(x, Int, 2, 3) isa Matrix{Int}
+end
+
 @testset "NamedArrayPartition broadcast instantiates partition Broadcasted" begin
     # Mirrors the same fix in ArrayPartition broadcast: copyto! unpacks each partition's
     # slice of the Broadcasted tree without recomputing its axes (unpack drops them), so
