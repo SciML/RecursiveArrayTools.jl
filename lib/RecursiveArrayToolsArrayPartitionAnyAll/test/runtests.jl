@@ -52,4 +52,9 @@ if TEST_GROUP == "Core" || TEST_GROUP == "All"
         @test !any(x -> true, ap_empty)
         @test all(x -> true, ap_empty)
     end
+
+    @testset "Missing values" begin
+        @test any(ArrayPartition([missing], [false])) === missing
+        @test all(ArrayPartition([true], [missing])) === missing
+    end
 end

@@ -19,6 +19,12 @@ SUITE["arraypartition"]["construct"] = @benchmarkable ArrayPartition(
 SUITE["arraypartition"]["broadcast_add"] = @benchmarkable $ap1 .+ $ap2
 SUITE["arraypartition"]["scalar_mul"] = @benchmarkable 1.5 .* $ap1
 SUITE["arraypartition"]["norm"] = @benchmarkable norm($ap1)
+let norm_rng = StableRNG(123)
+    short = ArrayPartition(rand(norm_rng, 1), rand(norm_rng, 1))
+    large = ArrayPartition(rand(norm_rng, 100_000), rand(norm_rng, 100_000))
+    SUITE["arraypartition"]["norm_length_2"] = @benchmarkable norm($short)
+    SUITE["arraypartition"]["norm_length_200000"] = @benchmarkable norm($large)
+end
 SUITE["arraypartition"]["recursivecopy!"] = @benchmarkable recursivecopy!(
     out, $ap1
 ) setup = (out = recursivecopy($ap1))
