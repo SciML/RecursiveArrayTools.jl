@@ -507,7 +507,11 @@ end
 
 # Whether every partition of an ArrayPartition, or every ArrayPartition argument of a
 # Broadcasted tree, has the same partition type. A type-level check so it constant-folds.
-@inline _homog_ap(::ArrayPartition{T, S}) where {T, S} = fieldcount(S) == 0 || S <: NTuple{fieldcount(S), fieldtype(S, 1)}
+@inline function _homog_ap(::ArrayPartition{T, S}) where {T, S}
+    # `fieldcount` throws for a tuple type of indefinite length such as `Tuple`
+    isconcretetype(S) || return false
+    return fieldcount(S) == 0 || S <: NTuple{fieldcount(S), fieldtype(S, 1)}
+end
 @inline _homog_ap(bc::Broadcast.Broadcasted) = _homog_ap_args(bc.args)
 @inline _homog_ap(x) = true
 @inline _homog_ap_args(args::Tuple) = _homog_ap(first(args)) && _homog_ap_args(Base.tail(args))

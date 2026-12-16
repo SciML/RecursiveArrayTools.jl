@@ -480,3 +480,12 @@ end
     copyto!(dest2, ArrayPartition())
     @test dest2 == ArrayPartition()
 end
+
+@testset "In-place broadcast into abstractly typed partition storage" begin
+    a = ArrayPartition([2.0, 3.0], [4.0])
+    @testset "$S" for S in (Tuple, Tuple{Vararg{Vector{Float64}}})
+        dest = ArrayPartition{Float64, S}(([0.0, 0.0], [0.0]))
+        @test copyto!(dest, Broadcast.broadcasted(+, a, 1)) === dest
+        @test dest.x == ([3.0, 4.0], [5.0])
+    end
+end
