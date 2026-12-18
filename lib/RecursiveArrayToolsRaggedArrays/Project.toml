@@ -14,14 +14,14 @@ SymbolicIndexingInterface = "2efcf032-c050-4f8e-a9bb-153293bab1f5"
 RecursiveArrayTools = {path = "../.."}
 
 [compat]
-Adapt = "4"
-ArrayInterface = "7.17.0"
+Adapt = "4.6"
+ArrayInterface = "7.25"
 LinearAlgebra = "1.10"
 Pkg = "1"
-RecursiveArrayTools = "4"
+RecursiveArrayTools = "4.3"
 SparseArrays = "1.10"
 StaticArraysCore = "1.4.2"
-SymbolicIndexingInterface = "0.3.42"
+SymbolicIndexingInterface = "0.3.48"
 Test = "1"
 SciMLTesting = "2.10"
 julia = "1.10"
