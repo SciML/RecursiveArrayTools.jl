@@ -1026,9 +1026,11 @@ Base.@propagate_inbounds function Base.setindex!(
     col = I[end]
     inner_I = Base.front(I)
     u_col = VA.u[col]
+    lens, inner_indices = length(I) == N ? _inner_positions(u_col, inner_I) :
+        (ntuple(d -> size(u_col, d), length(inner_I)), inner_I)
     # Check if within ragged storage bounds
     for d in 1:length(inner_I)
-        if inner_I[d] > size(u_col, d)
+        if inner_I[d] > lens[d]
             iszero(v) && return v
             throw(
                 ArgumentError(
@@ -1038,7 +1040,17 @@ Base.@propagate_inbounds function Base.setindex!(
             )
         end
     end
-    return u_col[inner_I...] = v
+    return u_col[inner_indices...] = v
+end
+
+# Lengths and storage coordinates of the 1-based inner indices `inner_I` into
+# `u_col`, querying `axes(u_col)` once. Dimensions beyond `ndims(u_col)` are
+# singletons; a single index into a higher-rank column is linear and unshifted.
+@inline function _inner_positions(u_col, inner_I::NTuple{M, Int}) where {M}
+    ax = axes(u_col)
+    lens = ntuple(d -> d <= length(ax) ? length(ax[d]) : 1, Val(M))
+    M == 1 && length(ax) > 1 && return lens, inner_I
+    return lens, ntuple(d -> d <= length(ax) ? inner_I[d] + first(ax[d]) - 1 : inner_I[d], Val(M))
 end
 
 # Core N-dimensional getindex for AbstractArray interface
@@ -1062,26 +1074,28 @@ Base.@propagate_inbounds function Base.getindex(
     # still required since `u`'s own axes need not be `1:length(u)`.
     if N > 1 && 1 <= col <= length(u) && checkbounds(Bool, u, col)
         u_col = @inbounds u[col]
+        lens, inner_indices = _inner_positions(u_col, inner_I)
         in_inner_bounds = true
         for d in 1:(N - 1)
-            if !(1 <= inner_I[d] <= size(u_col, d))
+            if !(1 <= inner_I[d] <= lens[d])
                 in_inner_bounds = false
                 break
             end
         end
         if in_inner_bounds
-            return @inbounds u_col[inner_I...]
+            return @inbounds u_col[inner_indices...]
         end
     end
     @boundscheck checkbounds(A, I...)
     u_col = u[col]
+    lens, inner_indices = _inner_positions(u_col, inner_I)
     # Return zero for indices outside ragged storage
     for d in 1:(N - 1)
-        if inner_I[d] > size(u_col, d)
+        if inner_I[d] > lens[d]
             return zero(T)
         end
     end
-    return @inbounds u_col[inner_I...]
+    return @inbounds u_col[inner_indices...]
 end
 
 function Base.:(==)(A::AbstractVectorOfArray, B::AbstractVectorOfArray)
