@@ -422,6 +422,36 @@ y = 2 * x
 @. x = y
 @test all(all.(y .== x))
 
+# count reads of the component array to check that the cost of broadcasting into a
+# StructArray is linear in the number of entries without relying on timing
+struct ReadCountingVec <: AbstractVector{Float64}
+    data::Vector{Float64}
+    reads::Base.RefValue{Int}
+end
+Base.size(x::ReadCountingVec) = size(x.data)
+Base.getindex(x::ReadCountingVec, i::Int) = (x.reads[] += 1; x.data[i])
+Base.setindex!(x::ReadCountingVec, v, i::Int) = (x.data[i] = v)
+
+@testset "broadcast into StructArray has linear cost" begin
+    n = 1000
+    reads = Ref(0)
+    y = VectorOfArray([SVector(Float64(i)) for i in 1:n])
+    for x in (
+            VectorOfArray(StructArray{SVector{1, Float64}}((ReadCountingVec(zeros(n), reads),))),
+            VectorOfArray(StructArray{MVector{1, Float64}}((ReadCountingVec(zeros(n), reads),))),
+        )
+        reads[] = 0
+        @. x = 2 * y
+        @test reads[] <= 10 * n
+        @test all(i -> x.u[i] == 2 * y.u[i], 1:n)
+
+        reads[] = 0
+        x .= 3.0
+        @test reads[] <= 10 * n
+        @test all(i -> x.u[i] == SVector(3.0), 1:n)
+    end
+end
+
 @testset "getindex O(1) fast path keeps BoundsError/ragged semantics" begin
     # count `size` calls on the inner arrays to check the fast path is O(1)
     # without relying on timing
