@@ -9,6 +9,8 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
     T, N, <:AbstractVector{<:StaticArraysCore.SArray},
 } where {T, N}
 
+const THREADS_PACKAGE = pkgversion(FastBroadcast) < v"2" ? "Polyester" : "OhMyThreads"
+
 @inline function FastBroadcast.fast_materialize!(
         ::Serial, dst::AbstractVectorOfSArray,
         bc::Broadcast.Broadcasted{S}
@@ -31,18 +33,18 @@ end
 # the last axis via views, which does not correctly partition work for
 # VectorOfArray. Fall back to serial broadcasting.
 # For SArray VectorOfArray, throw an informative error telling the user to
-# load Polyester.jl for threaded broadcasting.
+# load the package that threads FastBroadcast.
 @inline function FastBroadcast.fast_materialize!(
         ::Threaded, dst::AbstractVectorOfArray,
         bc::Broadcast.Broadcasted
     )
-    # When Polyester is loaded, RecursiveArrayToolsFastBroadcastPolyesterExt
-    # defines more-specific methods for AbstractVectorOfSArray, so reaching
-    # this method with an SArray VoA means Polyester is not loaded.
+    # When THREADS_PACKAGE is loaded, its extension defines more-specific methods
+    # for AbstractVectorOfSArray, so reaching this method with an SArray VoA means
+    # it is not loaded.
     if dst isa AbstractVectorOfSArray
         error(
-            "Threaded FastBroadcast on VectorOfArray{SArray} requires Polyester.jl. " *
-                "Add `using Polyester` to enable threaded broadcasting, or use " *
+            "Threaded FastBroadcast on VectorOfArray{SArray} requires $THREADS_PACKAGE.jl. " *
+                "Add `using $THREADS_PACKAGE` to enable threaded broadcasting, or use " *
                 "`@.. thread=false` for serial broadcasting."
         )
     end

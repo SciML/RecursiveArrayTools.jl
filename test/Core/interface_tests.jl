@@ -1,6 +1,7 @@
 using RecursiveArrayTools, StaticArrays, Test
 using RecursiveArrayToolsShorthandConstructors
 using FastBroadcast
+using OhMyThreads
 using Polyester
 using SymbolicIndexingInterface: SymbolCache
 
@@ -399,21 +400,24 @@ f3!(z, zz)
     @test all(x -> x == SVector(3.0, 3.0), v_t.u)
 end
 
-# Test Polyester-based threaded FastBroadcast extension (issue #564)
-@testset "Polyester-threaded @.. with VectorOfArray{SArray}" begin
-    # Verify the Polyester extension is loaded
-    @test Base.get_extension(
-        Base.PkgId(RecursiveArrayTools),
-        :RecursiveArrayToolsFastBroadcastPolyesterExt
-    ) !== nothing
+# Test the threaded FastBroadcast extensions (issue #564)
+@testset "Extension-threaded @.. with VectorOfArray{SArray}" begin
+    # FastBroadcast 1 threads with Polyester, FastBroadcast 2 with OhMyThreads
+    threads_ext = pkgversion(FastBroadcast) < v"2" ?
+        :RecursiveArrayToolsFastBroadcastPolyesterExt :
+        :RecursiveArrayToolsFastBroadcastOhMyThreadsExt
 
-    # Test basic threaded broadcast with Polyester (Vector-of-SVector storage)
+    # Test basic threaded broadcast (Vector-of-SVector storage)
     u_p = VectorOfArray([SVector(2.0, 3.0) for _ in 1:9])
     v_p = copy(u_p)
+    @test which(
+        FastBroadcast.fast_materialize!,
+        Tuple{Threaded, typeof(v_p), Broadcast.Broadcasted}
+    ).module === Base.get_extension(RecursiveArrayTools, threads_ext)
     @.. thread = true v_p = v_p + u_p
     @test all(x -> x == SVector(4.0, 6.0), v_p.u)
 
-    # Test with larger array to exercise Polyester batching
+    # Test with larger array to exercise batching
     u_large = VectorOfArray([SVector(1.0, 1.0, 1.0) for _ in 1:100])
     v_large = VectorOfArray([SVector(0.0, 0.0, 0.0) for _ in 1:100])
     @.. thread = true v_large = u_large * 2.0
