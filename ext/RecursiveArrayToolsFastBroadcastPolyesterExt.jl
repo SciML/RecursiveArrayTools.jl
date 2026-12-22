@@ -28,21 +28,25 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
     return dst
 end
 
-@inline function FastBroadcast.fast_materialize!(
-        ::Threaded, dst::AbstractVectorOfSArray,
-        bc::Broadcast.Broadcasted{S}
-    ) where {S}
-    return _polyester_fast_materialize!(dst, bc)
-end
+# FastBroadcast 2 threads with OhMyThreads; see
+# RecursiveArrayToolsFastBroadcastOhMyThreadsExt.
+@static if pkgversion(FastBroadcast) < v"2"
+    @inline function FastBroadcast.fast_materialize!(
+            ::Threaded, dst::AbstractVectorOfSArray,
+            bc::Broadcast.Broadcasted{S}
+        ) where {S}
+        return _polyester_fast_materialize!(dst, bc)
+    end
 
-# Disambiguation: this method is more specific than both the base ext's
-# (::Threaded, ::AbstractVectorOfArray, ::Broadcasted) fallback and
-# the above (::Threaded, ::AbstractVectorOfSArray, ::Broadcasted{S}).
-@inline function FastBroadcast.fast_materialize!(
-        ::Threaded, dst::AbstractVectorOfSArray,
-        bc::Broadcast.Broadcasted
-    )
-    return _polyester_fast_materialize!(dst, bc)
+    # Disambiguation: this method is more specific than both the base ext's
+    # (::Threaded, ::AbstractVectorOfArray, ::Broadcasted) fallback and
+    # the above (::Threaded, ::AbstractVectorOfSArray, ::Broadcasted{S}).
+    @inline function FastBroadcast.fast_materialize!(
+            ::Threaded, dst::AbstractVectorOfSArray,
+            bc::Broadcast.Broadcasted
+        )
+        return _polyester_fast_materialize!(dst, bc)
+    end
 end
 
 end # module
