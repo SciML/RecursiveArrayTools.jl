@@ -1,4 +1,4 @@
-using Test, RecursiveArrayTools, StaticArrays, FastBroadcast, Polyester, StructArrays
+using Test, RecursiveArrayTools, StaticArrays, FastBroadcast, Polyester, OhMyThreads, StructArrays
 
 struct SizeCountedVectorOfArray <: AbstractVectorOfArray{Float64, 2, Vector{Vector{Float64}}}
     u::Vector{Vector{Float64}}
