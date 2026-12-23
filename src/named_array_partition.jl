@@ -146,7 +146,12 @@ end
 function Base.map(f, x::NamedArrayPartition)
     return NamedArrayPartition(map(f, ArrayPartition(x)), getfield(x, :names_to_indices))
 end
-Base.mapreduce(f, op, x::NamedArrayPartition) = mapreduce(f, op, ArrayPartition(x))
+function Base.mapreduce(
+        f, op, x::NamedArrayPartition;
+        dims = :, init = Base._InitialValue()
+    )
+    return mapreduce(f, op, ArrayPartition(x); dims, init)
+end
 # Base.filter(f, x::NamedArrayPartition) = filter(f, ArrayPartition(x))
 
 function Base.similar(x::NamedArrayPartition{T, S, NT}) where {T, S, NT}
@@ -175,6 +180,7 @@ function Base.BroadcastStyle(
 end
 
 # hook into ArrayPartition broadcasting routines
+@inline _homog_ap(x::NamedArrayPartition) = _homog_ap(ArrayPartition(x))
 @inline npartitions(x::NamedArrayPartition) = npartitions(ArrayPartition(x))
 @inline unpack(
     bc::Broadcast.Broadcasted{Broadcast.ArrayStyle{NamedArrayPartition}},
@@ -217,6 +223,16 @@ end
         copyto!(getfield(dest, :array_partition).x[i], Broadcast.instantiate(unpack(bc, i)))
     end
     return dest
+end
+
+@inline function Base.mapreduce(
+        f, op, bc::Broadcast.Broadcasted{Broadcast.ArrayStyle{NamedArrayPartition}};
+        dims = :, init = Base._InitialValue()
+    )
+    if !(dims isa Colon)
+        return mapreduce(f, op, copy(bc); dims, init)
+    end
+    return _mapreduce_broadcasted_partitions(f, op, bc, init)
 end
 
 #Overwrite ArrayInterface zeromatrix to work with NamedArrayPartitions & implicit solvers within OrdinaryDiffEq

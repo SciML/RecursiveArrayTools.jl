@@ -422,6 +422,38 @@ y = 2 * x
 @. x = y
 @test all(all.(y .== x))
 
+@testset "VectorOfArray and DiffEqArray Broadcasted mapreduce" begin
+    va1 = VectorOfArray([[1.0, 2.0], [3.0, 4.0]])
+    va2 = VectorOfArray([[5.0, 6.0], [7.0, 8.0]])
+    bc = Broadcast.instantiate(Broadcast.broadcasted(+, va1, va2))
+    @test (@inferred maximum(bc; init = 0.0)) === 12.0
+    @test (@inferred maximum(bc)) === 12.0
+    @test (@inferred sum(bc; init = 10.0)) === 46.0
+    @test (@inferred sum(bc)) === 36.0
+    @test mapreduce(identity, +, bc; dims = 1) == [14.0 22.0]
+
+    da1 = DiffEqArray([[1.0, 2.0], [3.0, 4.0]], [0.0, 1.0])
+    da2 = DiffEqArray([[5.0, 6.0], [7.0, 8.0]], [0.0, 1.0])
+    bc_da = Broadcast.instantiate(Broadcast.broadcasted(+, da1, da2))
+    @test (@inferred maximum(bc_da; init = 0.0)) === 12.0
+    @test (@inferred sum(bc_da; init = 0.0)) === 36.0
+
+    va_efirst = VectorOfArray([Float64[], [3.0, 4.0]])
+    bc_efirst = Broadcast.instantiate(Broadcast.broadcasted(+, va_efirst, va_efirst))
+    @test (@inferred maximum(bc_efirst; init = 0.0)) === 8.0
+    @test (@inferred maximum(bc_efirst)) === 8.0
+
+    va_all_empty = VectorOfArray([Float64[], Float64[]])
+    bc_empty = Broadcast.instantiate(Broadcast.broadcasted(+, va_all_empty, va_all_empty))
+    @test (@inferred maximum(bc_empty; init = 0.0)) === 0.0
+    @test_throws ArgumentError maximum(bc_empty)
+
+    va_zero = VectorOfArray(Vector{Float64}[])
+    bc_zero = Broadcast.instantiate(Broadcast.broadcasted(+, va_zero, 1.0))
+    @test (@inferred maximum(bc_zero; init = 0.0)) === 0.0
+    @test_throws ArgumentError maximum(bc_zero)
+end
+
 @testset "getindex O(1) fast path keeps BoundsError/ragged semantics" begin
     # count `size` calls on the inner arrays to check the fast path is O(1)
     # without relying on timing

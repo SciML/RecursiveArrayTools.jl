@@ -543,6 +543,65 @@ end
     return dest
 end
 
+@inline function _mapreduce_bc_homog(f, op, unpack_fn, bc, N::Int, init)
+    if N == 0
+        return init isa Base._InitialValue ?
+            throw(ArgumentError("reducing over an empty collection of unknown element type is not allowed; supply an `init` value")) :
+            init
+    end
+    acc = init
+    @inbounds for i in 1:N
+        part = Broadcast.instantiate(unpack_fn(bc, i))
+        iszero(length(part)) && continue
+        val = mapreduce(f, op, part)
+        acc = acc isa Base._InitialValue ? val : op(acc, val)
+    end
+    if acc isa Base._InitialValue
+        return mapreduce(f, op, Broadcast.instantiate(unpack_fn(bc, 1)))
+    end
+    return acc
+end
+
+@inline function _mapreduce_bc_unrolled(
+        f, op, unpack_fn, bc, acc, ::Val{I}, ::Val{N}
+    ) where {I, N}
+    part = Broadcast.instantiate(unpack_fn(bc, I))
+    acc_next = if iszero(length(part))
+        acc
+    else
+        val = mapreduce(f, op, part)
+        acc isa Base._InitialValue ? val : op(acc, val)
+    end
+    if I == N
+        return acc_next isa Base._InitialValue ?
+            mapreduce(f, op, Broadcast.instantiate(unpack_fn(bc, 1))) : acc_next
+    end
+    return _mapreduce_bc_unrolled(f, op, unpack_fn, bc, acc_next, Val(I + 1), Val(N))
+end
+
+@inline function _mapreduce_broadcasted_partitions(f, op, bc, init)
+    N = npartitions(bc)
+    if N == 0
+        return init isa Base._InitialValue ?
+            throw(ArgumentError("reducing over an empty collection of unknown element type is not allowed; supply an `init` value")) :
+            init
+    elseif _homog_ap(bc)
+        return _mapreduce_bc_homog(f, op, unpack, bc, N, init)
+    else
+        return _mapreduce_bc_unrolled(f, op, unpack, bc, init, Val(1), Val(N))
+    end
+end
+
+@inline function Base.mapreduce(
+        f, op, bc::Broadcast.Broadcasted{ArrayPartitionStyle{Style}};
+        dims = :, init = Base._InitialValue()
+    ) where {Style}
+    if !(dims isa Colon)
+        return mapreduce(f, op, copy(bc); dims, init)
+    end
+    return _mapreduce_broadcasted_partitions(f, op, bc, init)
+end
+
 ## broadcasting utils
 
 """
