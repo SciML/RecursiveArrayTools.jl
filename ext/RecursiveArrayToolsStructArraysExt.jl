@@ -39,7 +39,7 @@ for (type, N_expr) in [
         bc = Broadcast.flatten(bc)
         N = $N_expr
         @inbounds for i in 1:N
-            dest_i = dest[:, i]
+            dest_i = dest.u[i]
             if dest_i isa AbstractArray
                 if ArrayInterface.ismutable(dest_i)
                     copyto!(dest_i, unpack_voa(bc, i))
@@ -57,7 +57,7 @@ for (type, N_expr) in [
             else
                 dest_i = copy(unpack_voa(bc, i))
             end
-            dest[:, i] = dest_i
+            dest.u[i] = dest_i
         end
         return dest
     end
