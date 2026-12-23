@@ -1,6 +1,6 @@
 name = "RecursiveArrayToolsArrayPartitionAnyAll"
 uuid = "172d604e-c495-4f00-97bf-d70957099afa"
-version = "1.0.3"
+version = "1.0.4"
 
 [deps]
 RecursiveArrayTools = "731186ca-8d62-57ce-b412-fbd966d074cd"
@@ -10,7 +10,7 @@ RecursiveArrayTools = {path = "../.."}
 
 [compat]
 Pkg = "1"
-RecursiveArrayTools = "4"
+RecursiveArrayTools = "4.3"
 Test = "1"
 SciMLTesting = "2.10"
 julia = "1.10"
