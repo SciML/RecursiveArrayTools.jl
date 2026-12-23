@@ -549,3 +549,75 @@ end
         @test dest.x == ([3.0, 4.0], [5.0])
     end
 end
+
+@testset "Broadcasted mapreduce" begin
+    # Homogeneous ArrayPartition
+    ap1 = ArrayPartition([1.0, 2.0], [3.0, 4.0])
+    ap2 = ArrayPartition([5.0, 6.0], [7.0, 8.0])
+    bc_homog = Broadcast.instantiate(Broadcast.broadcasted(+, ap1, ap2))
+    @test (@inferred maximum(bc_homog; init = 0.0)) === 12.0
+    @test (@inferred maximum(bc_homog)) === 12.0
+    @test (@inferred sum(bc_homog; init = 10.0)) === 46.0
+    @test (@inferred sum(bc_homog)) === 36.0
+    @test (@inferred mapreduce(i -> string(i) * "q", *, bc_homog)) == "6.0q8.0q10.0q12.0q"
+
+    f_max(a, b) = maximum(Broadcast.instantiate(Broadcast.broadcasted(+, a, b)); init = 0.0)
+    f_max(ap1, ap2)
+    @test @allocated(f_max(ap1, ap2)) == 0
+
+    # Heterogeneous ArrayPartition (different array dims/eltypes, and scalar + vector)
+    aph1 = ArrayPartition([1, 2], [3.0 4.0; 5.0 6.0])
+    aph2 = ArrayPartition([10, 20], [30.0 40.0; 50.0 60.0])
+    bc_het = Broadcast.instantiate(Broadcast.broadcasted(+, aph1, aph2))
+    @test (@inferred maximum(bc_het; init = 0.0)) === 66.0
+    @test (@inferred Union{Int, Float64} maximum(bc_het)) === 66.0
+    @test (@inferred sum(bc_het; init = 0.0)) === 231.0
+    f_max(aph1, aph2)
+    @test @allocated(f_max(aph1, aph2)) == 0
+
+    aps1 = ArrayPartition(1.0, [2.0, 3.0])
+    aps2 = ArrayPartition(4.0, [5.0, 6.0])
+    bc_scalar = Broadcast.instantiate(Broadcast.broadcasted(+, aps1, aps2))
+    @test (@inferred maximum(bc_scalar; init = 0.0)) === 9.0
+    @test (@inferred sum(bc_scalar; init = 0.0)) === 21.0
+
+    # Nested ArrayPartition
+    apn1 = ArrayPartition(ArrayPartition([1.0], [2.0]), [3.0])
+    apn2 = ArrayPartition(ArrayPartition([10.0], [20.0]), [30.0])
+    bc_nest = Broadcast.instantiate(Broadcast.broadcasted(+, apn1, apn2))
+    @test (@inferred maximum(bc_nest; init = 0.0)) === 33.0
+    @test (@inferred sum(bc_nest; init = 0.0)) === 66.0
+
+    # Nested Broadcasted expression and mixed scalar + ArrayPartition
+    bc_expr = Broadcast.instantiate(
+        Broadcast.broadcasted(+, ap1, Broadcast.broadcasted(*, 2.0, ap2))
+    )
+    @test (@inferred maximum(bc_expr; init = 0.0)) === 20.0
+    @test (@inferred sum(bc_expr; init = 0.0)) === 62.0
+
+    # Empty partitions
+    ape1 = ArrayPartition(Float64[], [3.0, 4.0])
+    ape2 = ArrayPartition(Float64[], [7.0, 8.0])
+    bc_efirst = Broadcast.instantiate(Broadcast.broadcasted(+, ape1, ape2))
+    @test (@inferred maximum(bc_efirst; init = 0.0)) === 12.0
+    @test (@inferred maximum(bc_efirst)) === 12.0
+
+    ap_all_empty = ArrayPartition(Float64[], Float64[])
+    bc_empty = Broadcast.instantiate(Broadcast.broadcasted(+, ap_all_empty, ap_all_empty))
+    @test (@inferred maximum(bc_empty; init = 0.0)) === 0.0
+    @test_throws ArgumentError maximum(bc_empty)
+
+    ap0 = ArrayPartition()
+    bc0 = Broadcast.instantiate(Broadcast.broadcasted(+, ap0, 1.0))
+    @test (@inferred maximum(bc0; init = 0.0)) === 0.0
+    @test_throws ArgumentError maximum(bc0)
+
+    # Single-partition ArrayPartition applies init once
+    ap_single = ArrayPartition(([1.0, 2.0],))
+    bc_single = Broadcast.instantiate(Broadcast.broadcasted(identity, ap_single))
+    @test (@inferred sum(bc_single; init = 10.0)) === 13.0
+
+    # Non-Colon dims fallback
+    # Pre-existing ArrayPartition `mapreduce` ignores `dims`; verify fallback matches `copy(bc)`.
+    @test mapreduce(identity, +, bc_homog; dims = 1) == mapreduce(identity, +, copy(bc_homog); dims = 1)
+end

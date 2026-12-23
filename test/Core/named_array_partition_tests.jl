@@ -170,3 +170,24 @@ end
     nap .= nap .+ nap2
     @test all(x -> x.instantiated, ArrayPartition(nap).x)
 end
+
+@testset "NamedArrayPartition Broadcasted mapreduce" begin
+    nap1 = NamedArrayPartition(a = [1.0, 2.0], b = [3.0, 4.0])
+    nap2 = NamedArrayPartition(a = [5.0, 6.0], b = [7.0, 8.0])
+    bc = Broadcast.instantiate(Broadcast.broadcasted(+, nap1, nap2))
+    @test (@inferred maximum(bc; init = 0.0)) === 12.0
+    @test (@inferred maximum(bc)) === 12.0
+    @test (@inferred sum(bc; init = 10.0)) === 46.0
+    @test (@inferred sum(bc)) === 36.0
+    # Pre-existing ArrayPartition `mapreduce` ignores `dims`; verify fallback matches `copy(bc)`.
+    @test mapreduce(identity, +, bc; dims = 1) == mapreduce(identity, +, copy(bc); dims = 1)
+
+    nap_empty = NamedArrayPartition(a = Float64[], b = [3.0, 4.0])
+    bc_empty = Broadcast.instantiate(Broadcast.broadcasted(+, nap_empty, nap_empty))
+    @test (@inferred maximum(bc_empty; init = 0.0)) === 8.0
+    @test (@inferred maximum(bc_empty)) === 8.0
+
+    nap_single = NamedArrayPartition(a = [1.0, 2.0])
+    bc_single = Broadcast.instantiate(Broadcast.broadcasted(identity, nap_single))
+    @test (@inferred sum(bc_single; init = 10.0)) === 13.0
+end

@@ -69,3 +69,10 @@ matrix_states = [
     ArrayPartition(CUDA.fill(3.0f0, 2, 2), CUDA.fill(4.0f0, 1)),
 ]
 @test Array(CuArray(VectorOfArray(matrix_states))) == Float32[1 3; 1 3; 1 3; 1 3; 2 4]
+
+# Lazy Broadcasted mapreduce must stay on the GPU without scalar indexing
+va1 = VectorOfArray([CuArray(Float32[1, 2]), CuArray(Float32[3, 4])])
+va2 = VectorOfArray([CuArray(Float32[5, 6]), CuArray(Float32[7, 8])])
+bc_va = Broadcast.instantiate(Broadcast.broadcasted(+, va1, va2))
+@test maximum(bc_va; init = 0.0f0) == 12.0f0
+@test sum(bc_va; init = 0.0f0) == 36.0f0

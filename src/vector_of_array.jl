@@ -1819,6 +1819,19 @@ for (type, N_expr) in [
     end
 end
 
+struct _UnpackVOA{N} end
+@inline (::_UnpackVOA{N})(bc, i) where {N} = unpack_voa(bc, i, Val(N))
+
+@inline function Base.mapreduce(
+        f, op, bc::Broadcast.Broadcasted{VectorOfArrayStyle{D}};
+        dims = :, init = Base._InitialValue()
+    ) where {D}
+    if !(dims isa Colon)
+        return mapreduce(f, op, copy(bc); dims, init)
+    end
+    return _mapreduce_bc_homog(f, op, _UnpackVOA{D}(), bc, length(last(axes(bc))), init)
+end
+
 ## broadcasting utils
 
 """
