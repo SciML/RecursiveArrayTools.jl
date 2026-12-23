@@ -1807,6 +1807,16 @@ for (type, N_expr) in [
     end
 end
 
+@inline function Base.mapreduce(
+        f, op, bc::Broadcast.Broadcasted{<:VectorOfArrayStyle};
+        dims = :, init = Base._InitialValue()
+    )
+    if !(dims isa Colon)
+        return mapreduce(f, op, copy(bc); dims, init)
+    end
+    return _mapreduce_bc_homog(f, op, unpack_voa, bc, narrays(bc), init)
+end
+
 ## broadcasting utils
 
 """
