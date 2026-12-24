@@ -76,3 +76,28 @@ va2 = VectorOfArray([CuArray(Float32[5, 6]), CuArray(Float32[7, 8])])
 bc_va = Broadcast.instantiate(Broadcast.broadcasted(+, va1, va2))
 @test maximum(bc_va; init = 0.0f0) == 12.0f0
 @test sum(bc_va; init = 0.0f0) == 36.0f0
+
+
+@testset "mixed-rank broadcasts use backend-native operands" begin
+    high_cpu = cat(
+        reshape(Float32[1, 2, 3, 4], 2, 2),
+        reshape(Float32[5, 6, 7, 8], 2, 2),
+        reshape(Float32[9, 10, 11, 12], 2, 2); dims = 3,
+    )
+    low_cpu = Float32[10 30; 20 40]
+    expected = high_cpu .+ low_cpu
+    vm = VectorOfArray([cu(high_cpu[:, :, i]) for i in axes(high_cpu, 3)])
+    lower = VectorOfArray([cu(low_cpu[:, i]) for i in axes(low_cpu, 2)])
+    bc = Broadcast.instantiate(Broadcast.broadcasted(+, vm, lower))
+
+    @test sum(bc) == sum(expected)
+
+    copied = copy(bc)
+    @test copied isa VectorOfArray
+    @test all(u -> u isa CuArray, copied.u)
+    @test cat(Array.(copied.u)...; dims = 3) == expected
+
+    dest = VectorOfArray([CUDA.zeros(Float32, 2, 2) for _ in 1:3])
+    copyto!(dest, bc)
+    @test cat(Array.(dest.u)...; dims = 3) == expected
+end

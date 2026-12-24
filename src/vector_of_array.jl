@@ -1868,7 +1868,12 @@ end
 unpack_voa(x, ::Any, ::Any) = x
 function unpack_voa(x::AbstractVectorOfArray{T, M}, i, n::Val{N}) where {T, M, N}
     # A wrapper left in the inner broadcast hands static materializers its dynamic axes.
-    M < N && return length(x.u) == 1 ? x.u[1] : view(x, ntuple(_ -> Colon(), Val(M))...)
+    if M < N
+        length(x.u) == 1 && return x.u[1]
+        # GPU kernels cannot capture a host wrapper view; stack slices on their backend.
+        any(u -> u isa GPUArraysCore.AnyGPUArray, x.u) && return stack(x.u)
+        return view(x, ntuple(_ -> Colon(), Val(M))...)
+    end
     M == N && return x.u[length(x.u) == 1 ? 1 : i]
     # The outer axis is a trailing singleton here, so slice the sole inner array.
     return unpack_voa(x.u[1], i, n)
