@@ -177,6 +177,98 @@ end
         end
     end
 
+    @testset "reused source stored in the destination, $wrap slices in $storage" for (
+            wrap, storage,
+        ) in (
+            (identity, identity), (MVector{2}, identity), (SizedVector{2}, identity),
+            (SizedVector{2}, StructArray),
+        )
+
+        make() = VectorOfArray(storage([wrap([1, 2]), wrap([3, 4]), wrap([5, 6])]))
+        for source in (
+                v -> v.u[1], v -> reshape(v.u[1], 2, 1), v -> VectorOfArray([v.u[1]]),
+                v -> view(v, :, 1),
+            )
+            v = make()
+            x = source(v)
+            v .= 10 .* x
+            @test Array(v) == [10 10 10; 20 20 20]
+        end
+    end
+
+    @testset "reused source stored in the last destination slice" begin
+        v = VectorOfArray([[1, 2], [3, 4], [5, 6]])
+        x = v.u[end]
+        v .= 10 .* x
+        @test Array(v) == [50 50 50; 60 60 60]
+    end
+
+    @testset "reused view of a destination slice" begin
+        for (source, expected) in (
+                (v -> view(v.u[1], :), [10 10 10; 20 20 20]),
+                (v -> view(v.u[1], 2), fill(20, 2, 3)),
+            )
+            v = VectorOfArray([[1, 2], [3, 4], [5, 6]])
+            x = source(v)
+            v .= 10 .* x
+            @test Array(v) == expected
+        end
+    end
+
+    @testset "wrapped view of a destination slice" for wrap in (identity, SVector{2})
+        make() = VectorOfArray([wrap([1, 2]), wrap([3, 4]), wrap([5, 6])])
+        for source in (
+                v -> view(v, :, 1), v -> reshape(view(v, :, 1), 2, 1),
+                v -> transpose(reshape(view(v, :, 1), 1, 2)),
+                v -> view(PermutedDimsArray(reshape(view(v, :, 1), 1, 2), (2, 1)), :, :),
+            )
+            v = make()
+            x = source(v)
+            v .= 10 .* x
+            @test Array(v) == [10 10 10; 20 20 20]
+            if wrap !== identity
+                for threaded in (false, true)
+                    v = make()
+                    x = source(v)
+                    @.. thread = threaded v = 10 * x
+                    @test Array(v) == [10 10 10; 20 20 20]
+                end
+            end
+        end
+    end
+
+    @testset "lower-rank wrapped source stored in the destination" begin
+        v = VectorOfArray([[1 3; 2 4], [5 7; 6 8], [9 11; 10 12]])
+        columns = VectorOfArray([view(v.u[1], :, 1), view(v.u[1], :, 2)])
+        v .= 10 .* columns
+        @test Array(v) == repeat([10 30; 20 40], 1, 1, 3)
+
+        v = VectorOfArray([VectorOfArray([VectorOfArray([[i, i + 1]])]) for i in 1:2:5])
+        x = v.u[1]
+        v .= 10 .* x
+        @test [slice.u[1].u[1] for slice in v.u] == fill([10, 20], 3)
+    end
+
+    @testset "reused source stored in immutable slots" begin
+        make() = VectorOfArray([SVector(1, 2), SVector(3, 4), SVector(5, 6)])
+        first_slot(v) = view(reinterpret(Int, v.u), 1:2)
+        expected = [10 10 10; 20 20 20]
+        v = make()
+        x = first_slot(v)
+        v .= 10 .* x
+        @test Array(v) == expected
+        for threaded in (false, true)
+            v = make()
+            x = first_slot(v)
+            @.. thread = threaded v = 10 * x
+            @test Array(v) == expected
+        end
+        v = VectorOfArray(StructArray([SVector(1, 2), SVector(3, 4)]))
+        x = StructArrays.component(v.u, 1)
+        v .= 10 .* x
+        @test Array(v) == [10 10; 30 30]
+    end
+
     static_voa() = VectorOfArray([SVector(1, 2), SVector(3, 4), SVector(5, 6)])
     disjoint_assign!(dest, src) = (dest .= src; nothing)
     @testset "disjoint assignment does not stage the source, $name" for (name, make) in (

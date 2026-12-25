@@ -1758,6 +1758,79 @@ end
     Broadcast.instantiate(Broadcast.Broadcasted(bc.f, bc.args, axes(dest)))
     return nothing
 end
+
+# Every slice of the destination reads a reused operand, so one that shares storage with
+# a slice written earlier would be read after that write. `stage_reused_sources` copies
+# such operands once; it leaves operands that are disjoint from the destination alone.
+# With `ordered`, slices are written in order and the last one is only written once
+# every other slice has read the operand, so it does not need to be compared.
+@inline function stage_reused_sources(
+        dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted, n::Val, ordered::Bool
+    )
+    length(dest.u) > 1 || return bc
+    return stage_source(dest.u, bc, n, ordered)
+end
+function stage_source(u, bc::Broadcast.Broadcasted{S}, n, ordered) where {S}
+    args = map(arg -> stage_source(u, arg, n, ordered), bc.args)
+    return Broadcast.Broadcasted{S}(bc.f, args, bc.axes)
+end
+stage_source(u, x, n, ordered) = x
+function stage_source(u, x::AbstractArray, n, ordered)
+    return is_reused(x, n) && overlaps_destination(u, x, ordered) ? detached_copy(x) : x
+end
+
+# `copy` of a `VectorOfArray` shares the inner arrays.
+detached_copy(x) = copy(x)
+detached_copy(x::AbstractVectorOfArray) = VectorOfArray(map(detached_copy, x.u))
+
+# Whether every destination slice reads the same entries of `x`.
+is_reused(x::AbstractArray{T, M}, ::Val{N}) where {T, M, N} = M < N || size(x, N) == 1
+function is_reused(x::AbstractVectorOfArray{T, M}, ::Val{N}) where {T, M, N}
+    return M == N ? length(x.u) == 1 : M < N || size(x, N) == 1
+end
+
+# Calls `pred` on the id of each allocation behind `x`, following the parents of views,
+# reshapes, transposes and permutations, and stops at the first `true`.
+any_storage_id(pred::P, x::Array) where {P} = any(pred, Base.dataids(x))
+function any_storage_id(pred::P, x::AbstractArray) where {P}
+    any(pred, Base.dataids(x)) && return true
+    p = parent(x)
+    return p !== x && any_storage_id(pred, p)
+end
+function any_storage_id(pred::P, x::AbstractVectorOfArray) where {P}
+    any_storage_id(pred, x.u) && return true
+    for slice in x.u
+        slice isa AbstractArray && any_storage_id(pred, slice) && return true
+    end
+    return false
+end
+
+# Writes land in the slices that are mutable arrays and, for the other slices, in `u`.
+function any_destination_id(pred::P, u, ordered) where {P}
+    any_storage_id(pred, u) && return true
+    for k in firstindex(u):(ordered ? lastindex(u) - 1 : lastindex(u))
+        slice = u[k]
+        slice isa AbstractArray && ArrayInterface.ismutable(slice) &&
+            any_storage_id(pred, slice) && return true
+    end
+    return false
+end
+
+# A `VectorOfArray` operand can hold many slices, so collect the destination ids and scan
+# it once; any other operand has few ids to collect and the destination is scanned instead.
+function overlaps_destination(u, x::AbstractArray, ordered)
+    return overlaps_destination(u, x, ordered, Val(x isa AbstractVectorOfArray))
+end
+function overlaps_destination(u, x, ordered, ::Val{true})
+    ids = Set{UInt}()
+    any_destination_id(id -> (push!(ids, id); false), u, ordered)
+    return any_storage_id(in(ids), x)
+end
+function overlaps_destination(u, x, ordered, ::Val{false})
+    ids = UInt[]
+    any_storage_id(id -> (push!(ids, id); false), x)
+    return any_destination_id(in(ids), u, ordered)
+end
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})
     bc = Broadcast.flatten(bc)
     broadcast_axes = axes(bc)
@@ -1788,6 +1861,7 @@ for (type, N_expr) in [
         )
         bc = Broadcast.flatten(bc)
         check_broadcast_destination(dest, bc)
+        sources = stage_reused_sources(dest, bc, Val(ndims(dest)), true)
         N = $N_expr
         @inbounds for i in 1:N
             # Use dest.u[i] directly to get the actual inner array without
@@ -1796,9 +1870,9 @@ for (type, N_expr) in [
             inner = dest.u[i]
             if inner isa AbstractArray
                 if ArrayInterface.ismutable(inner)
-                    Broadcast.materialize!(inner, unpack_voa(bc, i, Val(ndims(dest))))
+                    Broadcast.materialize!(inner, unpack_voa(sources, i, Val(ndims(dest))))
                 else
-                    inner_bc = unpack_voa(bc, i, Val(ndims(dest)))
+                    inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
                     unpacked = Broadcast.instantiate(
                         Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(inner))
                     )
@@ -1812,7 +1886,7 @@ for (type, N_expr) in [
                     end
                 end
             else
-                dest.u[i] = copy(unpack_voa(bc, i, Val(ndims(dest))))
+                dest.u[i] = copy(unpack_voa(sources, i, Val(ndims(dest))))
             end
         end
         return dest

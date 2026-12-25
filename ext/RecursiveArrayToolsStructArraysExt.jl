@@ -38,14 +38,15 @@ for (type, N_expr) in [
         )
         bc = Broadcast.flatten(bc)
         RecursiveArrayTools.check_broadcast_destination(dest, bc)
+        sources = RecursiveArrayTools.stage_reused_sources(dest, bc, Val(ndims(dest)), true)
         N = $N_expr
         @inbounds for i in 1:N
             dest_i = dest.u[i]
             if dest_i isa AbstractArray
                 if ArrayInterface.ismutable(dest_i)
-                    Broadcast.materialize!(dest_i, unpack_voa(bc, i, Val(ndims(dest))))
+                    Broadcast.materialize!(dest_i, unpack_voa(sources, i, Val(ndims(dest))))
                 else
-                    inner_bc = unpack_voa(bc, i, Val(ndims(dest)))
+                    inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
                     unpacked = Broadcast.instantiate(
                         Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(dest_i))
                     )
@@ -59,7 +60,7 @@ for (type, N_expr) in [
                     end
                 end
             else
-                dest_i = copy(unpack_voa(bc, i, Val(ndims(dest))))
+                dest_i = copy(unpack_voa(sources, i, Val(ndims(dest))))
             end
             dest[:, i] = dest_i
         end

@@ -25,8 +25,9 @@ end
     ) where {S}
     if FastBroadcast.use_fast_broadcast(S)
         RecursiveArrayTools.check_broadcast_destination(dst, bc)
+        sources = RecursiveArrayTools.stage_reused_sources(dst, bc, Val(ndims(dst)), false)
         @batch for i in 1:length(dst.u)
-            dst.u[i] = materialize_inner(dst.u[i], bc, i, Val(ndims(dst)))
+            dst.u[i] = materialize_inner(dst.u[i], sources, i, Val(ndims(dst)))
         end
     else
         Broadcast.materialize!(dst, bc)

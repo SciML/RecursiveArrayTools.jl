@@ -27,8 +27,11 @@ end
         ) where {S <: Union{Nothing, Broadcast.BroadcastStyle}}
         if FastBroadcast.use_fast_broadcast(S)
             RecursiveArrayTools.check_broadcast_destination(dst, bc)
+            sources = RecursiveArrayTools.stage_reused_sources(
+                dst, bc, Val(ndims(dst)), false
+            )
             tforeach(eachindex(dst.u); scheduler = TeamScheduler()) do i
-                dst.u[i] = materialize_inner(dst.u[i], bc, i, Val(ndims(dst)))
+                dst.u[i] = materialize_inner(dst.u[i], sources, i, Val(ndims(dst)))
             end
         else
             Broadcast.materialize!(dst, bc)
