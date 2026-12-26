@@ -16,6 +16,9 @@ using PrecompileTools: @compile_workload, @setup_workload
         _ = Array(va)
         _ = Vector(va)
 
+        # Reductions
+        _ = sum(va)
+
         # Broadcasting
         va2 = va .+ 1.0
         va3 = va .* 2.0
@@ -69,6 +72,18 @@ using PrecompileTools: @compile_workload, @setup_workload
         _ = ndims(va)
         _ = size(ap)
 
+        # ArrayPartition reductions and the remaining arithmetic broadcasts
+        # that integrators use (`-`, `/`)
+        _ = sum(ap)
+        _ = maximum(ap)
+        _ = sum(abs2, ap)
+        _ = mapreduce(abs, max, ap; init = 0.0)
+        _ = ap .- ap
+        _ = ap ./ 2.0
+        _ = zero(ap)
+        _ = copy(ap)
+        _ = LinearAlgebra.norm(ap)
+
         # NamedArrayPartition with Float64 vectors
         nap = NamedArrayPartition(a = [1.0, 2.0], b = [3.0, 4.0, 5.0])
 
@@ -81,6 +96,14 @@ using PrecompileTools: @compile_workload, @setup_workload
         # NamedArrayPartition broadcasting
         nap2 = nap .+ 1.0
         nap3 = nap .* 2.0
+        nap4 = nap .+ nap
+        nap5 = nap .* nap
+        _ = copy(nap)
+
+        # NamedArrayPartition reductions, including lazy broadcasts
+        _ = sum(nap)
+        _ = sum(abs2, nap .+ nap)
+        _ = mapreduce(abs, max, nap .* 2.0)
 
         # similar for NamedArrayPartition
         _ = similar(nap)
