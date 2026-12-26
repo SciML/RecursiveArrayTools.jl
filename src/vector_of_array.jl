@@ -1734,34 +1734,144 @@ function Broadcast.BroadcastStyle(::Type{<:AbstractVectorOfArray{T, N}}) where {
     return VectorOfArrayStyle{N}()
 end
 
-# recurse through broadcast arguments and return a parent array for
-# the first VoA or DiffEqArray in the bc arguments
-function find_VoA_parent(args)
-    arg = Base.first(args)
-    if arg isa AbstractDiffEqArray
-        # if first(args) is a DiffEqArray, use the underlying
-        # field `u` of DiffEqArray as a parent array.
-        return arg.u
-    elseif arg isa AbstractVectorOfArray
-        return parent(arg)
-    else
-        return find_VoA_parent(Base.tail(args))
+# Prefer a full-rank operand that spans the combined outer axis, so a singleton
+# wrapped operand cannot determine the result's slice count or parent layout.
+@inline function find_VoA_parent(args::Tuple{Any, Vararg}, rank, outer_length, fallback = nothing)
+    arg = first(args)
+    if arg isa AbstractVectorOfArray && ndims(arg) == rank
+        storage = arg isa AbstractDiffEqArray ? arg.u : parent(arg)
+        length(storage) == outer_length && return storage
+        fallback = isnothing(fallback) ? storage : fallback
     end
+    return find_VoA_parent(Base.tail(args), rank, outer_length, fallback)
 end
 
+@inline function find_VoA_parent(::Tuple{}, rank, outer_length, fallback)
+    fallback === nothing && throw(ArgumentError("broadcast has no full-rank VectorOfArray operand"))
+    return fallback
+end
+
+# Throws `DimensionMismatch` unless `bc` broadcasts to the axes of `dest`.
+@inline function check_broadcast_destination(
+        dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted
+    )
+    Broadcast.instantiate(Broadcast.Broadcasted(bc.f, bc.args, axes(dest)))
+    return nothing
+end
+
+# Instantiate the inner broadcast against the axes of the destination slice `inner`.
+@inline function instantiate_slice(inner_bc::Broadcast.Broadcasted, inner)
+    return Broadcast.instantiate(Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(inner)))
+end
+
+# Materialize the inner broadcast into a new static array of the type of `inner`.
+@inline function materialize_static_slice(inner, inner_bc::Broadcast.Broadcasted)
+    unpacked = instantiate_slice(inner_bc, inner)
+    return StaticArraysCore.similar_type(inner)(unpacked[j] for j in eachindex(unpacked))
+end
+
+# Every slice of the destination reads a reused operand, so one that shares storage with
+# a slice written earlier would be read after that write. `stage_reused_sources` copies
+# such operands once; it leaves operands that are disjoint from the destination alone.
+# With `ordered`, slices are written in order and the last one is only written once
+# every other slice has read the operand, so it does not need to be compared.
+@inline function stage_reused_sources(
+        dest::AbstractVectorOfArray, bc::Broadcast.Broadcasted, n::Val, ordered::Bool
+    )
+    length(dest.u) > 1 || return bc
+    return stage_source(dest.u, bc, n, ordered)
+end
+function stage_source(u, bc::Broadcast.Broadcasted{S}, n, ordered) where {S}
+    args = map(arg -> stage_source(u, arg, n, ordered), bc.args)
+    return Broadcast.Broadcasted{S}(bc.f, args, bc.axes)
+end
+stage_source(u, x, n, ordered) = x
+function stage_source(u, x::AbstractArray, n, ordered)
+    return is_reused(x, n) && overlaps_destination(u, x, ordered) ? detached_copy(x) : x
+end
+
+# `copy` of a `VectorOfArray` shares the inner arrays.
+detached_copy(x) = copy(x)
+detached_copy(x::AbstractVectorOfArray) = VectorOfArray(map(detached_copy, x.u))
+
+# Whether every destination slice reads the same entries of `x`.
+is_reused(x::AbstractArray{T, M}, ::Val{N}) where {T, M, N} = M < N || size(x, N) == 1
+function is_reused(x::AbstractVectorOfArray{T, M}, ::Val{N}) where {T, M, N}
+    return M == N ? length(x.u) == 1 : M < N || size(x, N) == 1
+end
+
+# Calls `pred` on the id of each allocation behind `x`, following the parents of views,
+# reshapes, transposes and permutations, and stops at the first `true`.
+any_storage_id(pred::P, x::Array) where {P} = any(pred, Base.dataids(x))
+function any_storage_id(pred::P, x::AbstractArray) where {P}
+    any(pred, Base.dataids(x)) && return true
+    p = parent(x)
+    return p !== x && any_storage_id(pred, p)
+end
+function any_storage_id(pred::P, x::SubArray{T, M, <:VectorOfArray{T, N}}) where {P, T, M, N}
+    any(pred, Base.dataids(x)) && return true
+    p = parent(x)
+    indices = parentindices(x)
+    if N > 1 && indices isa Tuple{Vararg{Union{Int, AbstractArray{Int}}, N}} &&
+            last(indices) isa Int
+        any_storage_id(pred, p.u) && return true
+        slice = p.u[last(indices)]
+        return slice isa AbstractArray && any_storage_id(pred, slice)
+    end
+    return any_storage_id(pred, p)
+end
+function any_storage_id(pred::P, x::AbstractVectorOfArray) where {P}
+    any_storage_id(pred, x.u) && return true
+    for slice in x.u
+        slice isa AbstractArray && any_storage_id(pred, slice) && return true
+    end
+    return false
+end
+
+# Writes land in the slices that are mutable arrays and, for the other slices, in `u`.
+function any_destination_id(pred::P, u, ordered) where {P}
+    any_storage_id(pred, u) && return true
+    for k in firstindex(u):(ordered ? lastindex(u) - 1 : lastindex(u))
+        slice = u[k]
+        slice isa AbstractArray && ArrayInterface.ismutable(slice) &&
+            any_storage_id(pred, slice) && return true
+    end
+    return false
+end
+
+function overlaps_destination_hashed(u, x, ordered)
+    ids = Set{UInt}()
+    any_destination_id(id -> (push!(ids, id); false), u, ordered)
+    return any_storage_id(in(ids), x)
+end
+
+overlaps_destination(u, x::AbstractVectorOfArray, ordered) = overlaps_destination_hashed(u, x, ordered)
+overlaps_destination(u, x::Array, ordered) = any_destination_id(in(Base.dataids(x)), u, ordered)
+
+function overlaps_destination(u, x::AbstractArray, ordered)
+    ids = UInt[]
+    # A wrapper can reach many slices. Keep linear membership bounded before hashing.
+    many_ids = any_storage_id(x) do id
+        id in ids && return false
+        length(ids) == 8 && return true
+        push!(ids, id)
+        return false
+    end
+    many_ids && return overlaps_destination_hashed(u, x, ordered)
+    return any_destination_id(in(ids), u, ordered)
+end
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})
     bc = Broadcast.flatten(bc)
-    parent = find_VoA_parent(bc.args)
-
+    broadcast_axes = axes(bc)
+    outer_length = length(last(broadcast_axes))
+    parent = find_VoA_parent(bc.args, ndims(bc), outer_length)
     u = if parent isa AbstractVector
-        # this is the default behavior in v3.15.0
-        N = narrays(bc)
-        map(1:N) do i
-            copy(unpack_voa(bc, i))
+        map(1:outer_length) do i
+            copy(unpack_voa(bc, i, Val(ndims(bc))))
         end
-    else # if parent isa AbstractArray
+    else
         map(enumerate(Iterators.product(axes(parent)...))) do (i, _)
-            copy(unpack_voa(bc, i))
+            copy(unpack_voa(bc, i, Val(ndims(bc))))
         end
     end
     return VectorOfArray(rewrap(parent, u))
@@ -1770,51 +1880,61 @@ end
 rewrap(::Array, u) = u
 rewrap(parent, u) = convert(typeof(parent), u)
 
-for (type, N_expr) in [
-        (Broadcast.Broadcasted{<:VectorOfArrayStyle}, :(narrays(bc))),
-        (Broadcast.Broadcasted{<:Broadcast.DefaultArrayStyle}, :(length(dest.u))),
-    ]
+for type in (
+        Broadcast.Broadcasted{<:VectorOfArrayStyle},
+        Broadcast.Broadcasted{<:Broadcast.DefaultArrayStyle},
+    )
     @eval @inline function Base.copyto!(
             dest::AbstractVectorOfArray,
             bc::$type
         )
         bc = Broadcast.flatten(bc)
-        N = $N_expr
-        @inbounds for i in 1:N
-            # Use dest.u[i] directly to get the actual inner array without
-            # zero-padding (dest[:, i] zero-pads ragged arrays, causing
-            # DimensionMismatch when the source inner array has a different size)
-            inner = dest.u[i]
-            if inner isa AbstractArray
-                if ArrayInterface.ismutable(inner)
-                    copyto!(inner, unpack_voa(bc, i))
-                else
-                    unpacked = unpack_voa(bc, i)
-                    arr_type = StaticArraysCore.similar_type(inner)
-                    dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
-                        arr_type(unpacked[1])
-                    elseif length(unpacked) == 1
-                        fill(copy(unpacked), arr_type)
-                    else
-                        arr_type(unpacked[j] for j in eachindex(unpacked))
-                    end
-                end
-            else
-                dest.u[i] = copy(unpack_voa(bc, i))
-            end
-        end
-        return dest
+        check_broadcast_destination(dest, bc)
+        sources = stage_reused_sources(dest, bc, Val(ndims(dest)), true)
+        return copyto_voa_slices!(dest, sources)
     end
 end
 
+# Staging can change operand types. Specialize the slice loop on the resulting broadcast.
+@noinline function copyto_voa_slices!(dest::AbstractVectorOfArray, sources::Broadcast.Broadcasted)
+    @inbounds for i in 1:length(dest.u)
+        # Use dest.u[i] directly to get the actual inner array without
+        # zero-padding (dest[:, i] zero-pads ragged arrays, causing
+        # DimensionMismatch when the source inner array has a different size)
+        inner = dest.u[i]
+        if inner isa AbstractArray
+            if ArrayInterface.ismutable(inner)
+                Broadcast.materialize!(inner, unpack_voa(sources, i, Val(ndims(dest))))
+            else
+                inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
+                unpacked = instantiate_slice(inner_bc, inner)
+                arr_type = StaticArraysCore.similar_type(inner)
+                dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
+                    arr_type(unpacked[1])
+                elseif length(unpacked) == 1
+                    fill(copy(unpacked), arr_type)
+                else
+                    arr_type(unpacked[j] for j in eachindex(unpacked))
+                end
+            end
+        else
+            dest.u[i] = copy(unpack_voa(sources, i, Val(ndims(dest))))
+        end
+    end
+    return dest
+end
+
+struct _UnpackVOA{N} end
+@inline (::_UnpackVOA{N})(bc, i) where {N} = unpack_voa(bc, i, Val(N))
+
 @inline function Base.mapreduce(
-        f, op, bc::Broadcast.Broadcasted{<:VectorOfArrayStyle};
+        f, op, bc::Broadcast.Broadcasted{VectorOfArrayStyle{D}};
         dims = :, init = Base._InitialValue()
-    )
+    ) where {D}
     if !(dims isa Colon)
         return mapreduce(f, op, copy(bc); dims, init)
     end
-    return _mapreduce_bc_homog(f, op, unpack_voa, bc, narrays(bc), init)
+    return _mapreduce_bc_homog(f, op, _UnpackVOA{D}(), bc, length(last(axes(bc))), init)
 end
 
 ## broadcasting utils
@@ -1845,24 +1965,37 @@ _narrays(args::AbstractVectorOfArray) = length(args.u)
 _narrays(args::Tuple{Any}) = _narrays(args[1])
 _narrays(::Any) = 0
 
-# drop axes because it is easier to recompute
-@inline function unpack_voa(bc::Broadcast.Broadcasted{Style}, i) where {Style}
-    return Broadcast.Broadcasted{Style}(bc.f, unpack_args_voa(i, bc.args))
+# Slice along the destination's outer dimension; lower-dimensional arguments
+# broadcast across all inner arrays.
+@inline function unpack_voa(bc::Broadcast.Broadcasted, i, n)
+    return Broadcast.Broadcasted(bc.f, unpack_args_voa(i, n, bc.args))
 end
-@inline function unpack_voa(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle}, i)
-    return Broadcast.Broadcasted(bc.f, unpack_args_voa(i, bc.args))
+unpack_voa(x, ::Any, ::Any) = x
+function unpack_voa(x::AbstractVectorOfArray{T, M}, i, n::Val{N}) where {T, M, N}
+    # A wrapper left in the inner broadcast hands static materializers its dynamic axes.
+    if M < N
+        length(x.u) == 1 && return x.u[1]
+        # GPU kernels cannot capture a host wrapper view; stack slices on their backend.
+        any(u -> u isa GPUArraysCore.AnyGPUArray, x.u) && return stack(x.u)
+        return view(x, ntuple(_ -> Colon(), Val(M))...)
+    end
+    M == N && return x.u[length(x.u) == 1 ? 1 : i]
+    # The outer axis is a trailing singleton here, so slice the sole inner array.
+    return unpack_voa(x.u[1], i, n)
 end
-unpack_voa(x, ::Any) = x
-unpack_voa(x::AbstractVectorOfArray, i) = x.u[i]
-function unpack_voa(x::AbstractArray{T, N}, i) where {T, N}
-    return @view x[ntuple(x -> Colon(), N - 1)..., i]
+function unpack_voa(x::AbstractArray{T, M}, i, ::Val{N}) where {T, M, N}
+    M < N && return x
+    return @view x[
+        ntuple(_ -> Colon(), Val(N - 1))...,
+        size(x, N) == 1 ? 1 : i,
+        ntuple(_ -> 1, Val(M - N))...,
+    ]
 end
 
-@inline function unpack_args_voa(i, args::Tuple)
-    return (unpack_voa(args[1], i), unpack_args_voa(i, Base.tail(args))...)
+@inline function unpack_args_voa(i, n, args::Tuple)
+    return (unpack_voa(args[1], i, n), unpack_args_voa(i, n, Base.tail(args))...)
 end
-unpack_args_voa(i, args::Tuple{Any}) = (unpack_voa(args[1], i),)
-unpack_args_voa(::Any, args::Tuple{}) = ()
+unpack_args_voa(::Any, ::Any, args::Tuple{}) = ()
 
 """
     VA
