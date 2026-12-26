@@ -35,7 +35,7 @@ run_qa(
                 :Slice, :SolvedVariables, :StaticVecOrMat, :SymbolicTypeTrait,
                 :adapt_structure, :add_sum, :broadcastable, :check_parent_index_match,
                 :ensure_indexable, :flatten, :front, :index_dimsum, :ismutable,
-                :issingular, :maybeview, :mul_prod, :similar_type, :tail, :typename,
+                :issingular, :maybeview, :mul_prod, :similar_type, :tail,
                 :unalias, :viewindexing,
             ),
         ),
