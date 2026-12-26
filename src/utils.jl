@@ -531,8 +531,6 @@ chain(xss...) = Chain(xss)
 Base.length(it::Chain{Tuple{}}) = 0
 Base.length(it::Chain) = sum(length, it.xss)
 
-Base.eltype(::Type{Chain{T}}) where {T} = typejoin([eltype(t) for t in T.parameters]...)
-
 function Base.iterate(it::Chain)
     i = 1
     xs_state = nothing

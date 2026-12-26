@@ -621,3 +621,16 @@ end
     # Pre-existing ArrayPartition `mapreduce` ignores `dims`; verify fallback matches `copy(bc)`.
     @test mapreduce(identity, +, bc_homog; dims = 1) == mapreduce(identity, +, copy(bc_homog); dims = 1)
 end
+
+# `firstindex`, `eltype(::Type{Chain})` and `length(::Type{<:ArrayPartition})` are not
+# extended on `ArrayPartition`/`Chain` beyond what Base provides or what is needed,
+# since each extra method invalidates compiled callers of the generic fallbacks.
+@testset "Base fallbacks without extra methods" begin
+    ap = ArrayPartition([1.0, 2.0], [3.0, 4.0, 5.0])
+    @test (@inferred firstindex(ap)) == 1
+    @test which(firstindex, Tuple{typeof(ap)}).module === Base
+    @test ap[:] == [1.0, 2.0, 3.0, 4.0, 5.0]
+    @test collect(ap) == [1.0, 2.0, 3.0, 4.0, 5.0]
+    @test collect(RecursiveArrayTools.chain(1:3, [4, 5])) == [1, 2, 3, 4, 5]
+    @test which(eltype, Tuple{Type{RecursiveArrayTools.Chain{Tuple{Vector{Int}}}}}).module === Base
+end
