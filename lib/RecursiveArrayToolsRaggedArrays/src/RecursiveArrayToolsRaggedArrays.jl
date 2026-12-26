@@ -636,15 +636,6 @@ function Base.:(:)(start::RaggedEnd, step::Integer, stop::Integer)
 end
 Base.broadcastable(x::RaggedRange) = Ref(x)
 
-@inline function _is_ragged_dim(VA::AbstractRaggedVectorOfArray, d::Integer)
-    length(VA.u) <= 1 && return false
-    first_size = size(VA.u[1], d)
-    @inbounds for idx in 2:length(VA.u)
-        size(VA.u[idx], d) == first_size || return true
-    end
-    return false
-end
-
 Base.@propagate_inbounds function _getindex(
         A::AbstractRaggedVectorOfArray, ::NotSymbolic, ::Colon, I::Int
     )
