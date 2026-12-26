@@ -1808,6 +1808,18 @@ function any_storage_id(pred::P, x::AbstractArray) where {P}
     p = parent(x)
     return p !== x && any_storage_id(pred, p)
 end
+function any_storage_id(pred::P, x::SubArray{T, M, <:VectorOfArray{T, N}}) where {P, T, M, N}
+    any(pred, Base.dataids(x)) && return true
+    p = parent(x)
+    indices = parentindices(x)
+    if N > 1 && indices isa Tuple{Vararg{Union{Int, AbstractArray{Int}}, N}} &&
+            last(indices) isa Int
+        any_storage_id(pred, p.u) && return true
+        slice = p.u[last(indices)]
+        return slice isa AbstractArray && any_storage_id(pred, slice)
+    end
+    return any_storage_id(pred, p)
+end
 function any_storage_id(pred::P, x::AbstractVectorOfArray) where {P}
     any_storage_id(pred, x.u) && return true
     for slice in x.u
@@ -1827,19 +1839,25 @@ function any_destination_id(pred::P, u, ordered) where {P}
     return false
 end
 
-# A `VectorOfArray` operand can hold many slices, so collect the destination ids and scan
-# it once; any other operand has few ids to collect and the destination is scanned instead.
-function overlaps_destination(u, x::AbstractArray, ordered)
-    return overlaps_destination(u, x, ordered, Val(x isa AbstractVectorOfArray))
-end
-function overlaps_destination(u, x, ordered, ::Val{true})
+function overlaps_destination_hashed(u, x, ordered)
     ids = Set{UInt}()
     any_destination_id(id -> (push!(ids, id); false), u, ordered)
     return any_storage_id(in(ids), x)
 end
-function overlaps_destination(u, x, ordered, ::Val{false})
+
+overlaps_destination(u, x::AbstractVectorOfArray, ordered) = overlaps_destination_hashed(u, x, ordered)
+overlaps_destination(u, x::Array, ordered) = any_destination_id(in(Base.dataids(x)), u, ordered)
+
+function overlaps_destination(u, x::AbstractArray, ordered)
     ids = UInt[]
-    any_storage_id(id -> (push!(ids, id); false), x)
+    # A wrapper can reach many slices. Keep linear membership bounded before hashing.
+    many_ids = any_storage_id(x) do id
+        id in ids && return false
+        length(ids) == 8 && return true
+        push!(ids, id)
+        return false
+    end
+    many_ids && return overlaps_destination_hashed(u, x, ordered)
     return any_destination_id(in(ids), u, ordered)
 end
 @inline function Base.copy(bc::Broadcast.Broadcasted{<:VectorOfArrayStyle})

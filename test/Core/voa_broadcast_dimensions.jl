@@ -284,6 +284,19 @@ end
         @test @allocated(disjoint_assign!(dest, src)) < 8n
     end
 
+    @testset "disjoint column view from a large VectorOfArray" begin
+        add_column!(dest, column) = (dest .= dest .+ column; nothing)
+        for n in (1_000, 10_000)
+            src = VectorOfArray([[Float64(i), 2.0i] for i in 1:n])
+            dest = VectorOfArray([zeros(2) for _ in 1:n])
+            column = view(src, :, 2)
+            add_column!(dest, column)
+            @test all(==([2.0, 4.0]), dest.u)
+            @test @allocated(add_column!(dest, column)) < 1024
+            @test all(==([4.0, 8.0]), dest.u)
+        end
+    end
+
     mixed_rank_update!(d, s, x) = (d .= d .+ (s .+ x); nothing)
     @testset "preallocated mixed-rank assignment does not stage independent operands" begin
         n = 1000
