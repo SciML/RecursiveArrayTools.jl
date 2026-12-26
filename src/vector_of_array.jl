@@ -1880,10 +1880,10 @@ end
 rewrap(::Array, u) = u
 rewrap(parent, u) = convert(typeof(parent), u)
 
-for (type, N_expr) in [
-        (Broadcast.Broadcasted{<:VectorOfArrayStyle}, :(length(dest.u))),
-        (Broadcast.Broadcasted{<:Broadcast.DefaultArrayStyle}, :(length(dest.u))),
-    ]
+for type in (
+        Broadcast.Broadcasted{<:VectorOfArrayStyle},
+        Broadcast.Broadcasted{<:Broadcast.DefaultArrayStyle},
+    )
     @eval @inline function Base.copyto!(
             dest::AbstractVectorOfArray,
             bc::$type
@@ -1891,33 +1891,37 @@ for (type, N_expr) in [
         bc = Broadcast.flatten(bc)
         check_broadcast_destination(dest, bc)
         sources = stage_reused_sources(dest, bc, Val(ndims(dest)), true)
-        N = $N_expr
-        @inbounds for i in 1:N
-            # Use dest.u[i] directly to get the actual inner array without
-            # zero-padding (dest[:, i] zero-pads ragged arrays, causing
-            # DimensionMismatch when the source inner array has a different size)
-            inner = dest.u[i]
-            if inner isa AbstractArray
-                if ArrayInterface.ismutable(inner)
-                    Broadcast.materialize!(inner, unpack_voa(sources, i, Val(ndims(dest))))
-                else
-                    inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
-                    unpacked = instantiate_slice(inner_bc, inner)
-                    arr_type = StaticArraysCore.similar_type(inner)
-                    dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
-                        arr_type(unpacked[1])
-                    elseif length(unpacked) == 1
-                        fill(copy(unpacked), arr_type)
-                    else
-                        arr_type(unpacked[j] for j in eachindex(unpacked))
-                    end
-                end
-            else
-                dest.u[i] = copy(unpack_voa(sources, i, Val(ndims(dest))))
-            end
-        end
-        return dest
+        return copyto_voa_slices!(dest, sources)
     end
+end
+
+# Staging can change operand types. Specialize the slice loop on the resulting broadcast.
+@noinline function copyto_voa_slices!(dest::AbstractVectorOfArray, sources::Broadcast.Broadcasted)
+    @inbounds for i in 1:length(dest.u)
+        # Use dest.u[i] directly to get the actual inner array without
+        # zero-padding (dest[:, i] zero-pads ragged arrays, causing
+        # DimensionMismatch when the source inner array has a different size)
+        inner = dest.u[i]
+        if inner isa AbstractArray
+            if ArrayInterface.ismutable(inner)
+                Broadcast.materialize!(inner, unpack_voa(sources, i, Val(ndims(dest))))
+            else
+                inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
+                unpacked = instantiate_slice(inner_bc, inner)
+                arr_type = StaticArraysCore.similar_type(inner)
+                dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
+                    arr_type(unpacked[1])
+                elseif length(unpacked) == 1
+                    fill(copy(unpacked), arr_type)
+                else
+                    arr_type(unpacked[j] for j in eachindex(unpacked))
+                end
+            end
+        else
+            dest.u[i] = copy(unpack_voa(sources, i, Val(ndims(dest))))
+        end
+    end
+    return dest
 end
 
 struct _UnpackVOA{N} end
