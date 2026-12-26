@@ -590,8 +590,6 @@ Base.getindex(A::AbstractRaggedVectorOfArray, I::AbstractArray{Int}) = A.u[I]
 Base.getindex(A::AbstractRaggedDiffEqArray, I::Int) = A.u[I]
 Base.getindex(A::AbstractRaggedDiffEqArray, I::AbstractArray{Int}) = A.u[I]
 
-__parameterless_type(T) = Base.typename(T).wrapper
-
 # `end` support for ragged inner arrays
 # Use runtime fields instead of type parameters for type stability
 struct RaggedEnd
