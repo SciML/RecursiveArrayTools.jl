@@ -562,8 +562,11 @@ end
     @test (@inferred mapreduce(i -> string(i) * "q", *, bc_homog)) == "6.0q8.0q10.0q12.0q"
 
     f_max(a, b) = maximum(Broadcast.instantiate(Broadcast.broadcasted(+, a, b)); init = 0.0)
-    f_max(ap1, ap2)
-    @test @allocated(f_max(ap1, ap2)) == 0
+    # Measure inside a compiled function: on Julia 1.10 a top-level `@allocated` boxes the
+    # returned `Float64` (16 bytes), which says nothing about `f_max` itself.
+    alloc_max(a, b) = @allocated f_max(a, b)
+    alloc_max(ap1, ap2)
+    @test alloc_max(ap1, ap2) == 0
 
     # Heterogeneous ArrayPartition (different array dims/eltypes, and scalar + vector)
     aph1 = ArrayPartition([1, 2], [3.0 4.0; 5.0 6.0])
@@ -572,8 +575,8 @@ end
     @test (@inferred maximum(bc_het; init = 0.0)) === 66.0
     @test (@inferred Union{Int, Float64} maximum(bc_het)) === 66.0
     @test (@inferred sum(bc_het; init = 0.0)) === 231.0
-    f_max(aph1, aph2)
-    @test @allocated(f_max(aph1, aph2)) == 0
+    alloc_max(aph1, aph2)
+    @test alloc_max(aph1, aph2) == 0
 
     aps1 = ArrayPartition(1.0, [2.0, 3.0])
     aps2 = ArrayPartition(4.0, [5.0, 6.0])
