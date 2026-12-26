@@ -47,9 +47,7 @@ for (type, N_expr) in [
                     Broadcast.materialize!(dest_i, unpack_voa(sources, i, Val(ndims(dest))))
                 else
                     inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
-                    unpacked = Broadcast.instantiate(
-                        Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(dest_i))
-                    )
+                    unpacked = RecursiveArrayTools.instantiate_slice(inner_bc, dest_i)
                     arr_type = StaticArraysCore.similar_type(dest_i)
                     dest_i = if length(unpacked) == 1 && length(dest_i) == 1
                         arr_type(unpacked[1])

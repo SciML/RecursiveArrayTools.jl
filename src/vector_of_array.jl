@@ -1759,6 +1759,17 @@ end
     return nothing
 end
 
+# Instantiate the inner broadcast against the axes of the destination slice `inner`.
+@inline function instantiate_slice(inner_bc::Broadcast.Broadcasted, inner)
+    return Broadcast.instantiate(Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(inner)))
+end
+
+# Materialize the inner broadcast into a new static array of the type of `inner`.
+@inline function materialize_static_slice(inner, inner_bc::Broadcast.Broadcasted)
+    unpacked = instantiate_slice(inner_bc, inner)
+    return StaticArraysCore.similar_type(inner)(unpacked[j] for j in eachindex(unpacked))
+end
+
 # Every slice of the destination reads a reused operand, so one that shares storage with
 # a slice written earlier would be read after that write. `stage_reused_sources` copies
 # such operands once; it leaves operands that are disjoint from the destination alone.
@@ -1873,9 +1884,7 @@ for (type, N_expr) in [
                     Broadcast.materialize!(inner, unpack_voa(sources, i, Val(ndims(dest))))
                 else
                     inner_bc = unpack_voa(sources, i, Val(ndims(dest)))
-                    unpacked = Broadcast.instantiate(
-                        Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(inner))
-                    )
+                    unpacked = instantiate_slice(inner_bc, inner)
                     arr_type = StaticArraysCore.similar_type(inner)
                     dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
                         arr_type(unpacked[1])

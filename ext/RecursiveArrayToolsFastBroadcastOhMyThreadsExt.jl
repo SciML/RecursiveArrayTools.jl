@@ -10,14 +10,6 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
     T, N, <:AbstractVector{<:StaticArraysCore.SArray},
 } where {T, N}
 
-@inline function materialize_inner(inner, bc, i, n)
-    inner_bc = RecursiveArrayTools.unpack_voa(bc, i, n)
-    unpacked = Broadcast.instantiate(
-        Broadcast.Broadcasted(inner_bc.f, inner_bc.args, axes(inner))
-    )
-    return StaticArraysCore.similar_type(inner)(unpacked[j] for j in eachindex(unpacked))
-end
-
 # FastBroadcast 1 threads with Polyester; see
 # RecursiveArrayToolsFastBroadcastPolyesterExt.
 @static if pkgversion(FastBroadcast) >= v"2"
@@ -31,7 +23,9 @@ end
                 dst, bc, Val(ndims(dst)), false
             )
             tforeach(eachindex(dst.u); scheduler = TeamScheduler()) do i
-                dst.u[i] = materialize_inner(dst.u[i], sources, i, Val(ndims(dst)))
+                dst.u[i] = RecursiveArrayTools.materialize_static_slice(
+                    dst.u[i], RecursiveArrayTools.unpack_voa(sources, i, Val(ndims(dst)))
+                )
             end
         else
             Broadcast.materialize!(dst, bc)
