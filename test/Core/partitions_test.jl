@@ -24,6 +24,29 @@ q = AP[rand(5), rand(5)]
 @inferred q[1]
 @test (q.x[1][1], q.x[2][1]) == (q[1], q[6])
 
+partition_slice(A, indices) = A[indices]
+
+@testset "Contiguous ArrayPartition slices" begin
+    first_part = Float64.(1:500)
+    second_part = Float64.(501:3000)
+    A = ArrayPartition(first_part, Float64[], second_part)
+    dense = vcat(first_part, second_part)
+    for indices in (1:500, 501:3000, 301:2300, 1:3000, 3001:3000)
+        @test (@inferred partition_slice(A, indices)) == dense[indices]
+    end
+    @test_throws BoundsError A[0:1]
+    @test_throws BoundsError A[3000:3001]
+    @test A[1:2:7] == dense[1:2:7]
+    @test A[[3000, 1]] == dense[[3000, 1]]
+
+    indices = 301:2300
+    partition_slice(A, indices)
+    partition_slice(dense, indices)
+    partition_bytes = @allocated partition_slice(A, indices)
+    dense_bytes = @allocated partition_slice(dense, indices)
+    @test partition_bytes <= dense_bytes
+end
+
 p = ArrayPartition(A, Val{true})
 @test !(p.x[1] === A[1])
 

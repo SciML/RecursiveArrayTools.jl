@@ -320,6 +320,26 @@ Base.@propagate_inbounds function Base.getindex(A::ArrayPartition, i::Int)
     throw(BoundsError(A, i))
 end
 
+function Base.getindex(
+        A::ArrayPartition{T, S}, indices::UnitRange{Int}
+    ) where {T, S <: Tuple{Vector{T}, Vararg{Vector{T}}}}
+    checkbounds(A, indices)
+    dest = Vector{T}(undef, length(indices))
+    isempty(dest) && return dest
+
+    offset = 0
+    for part in A.x
+        lo = max(first(indices), offset + 1)
+        hi = min(last(indices), offset + length(part))
+        if lo <= hi
+            copyto!(dest, lo - first(indices) + 1, part, lo - offset, hi - lo + 1)
+        end
+        offset += length(part)
+        offset >= last(indices) && break
+    end
+    return dest
+end
+
 """
     getindex(A::ArrayPartition, i::Colon, j, js...)
 
