@@ -553,6 +553,56 @@ end
     @test stack(A; dims = 2) == [11 21 31 41; 12 0 32 0; 0 0 33 0]
 end
 
+@testset "Dense component slices" begin
+    states = [Float32[11, 12], Float32[21, 22], Float32[31, 32]]
+    for A in (VectorOfArray(states), DiffEqArray(states, 1:3))
+        @test (@inferred A[2, :]) == Float32[12, 22, 32]
+        @test (@inferred A[2, 2:3]) == Float32[22, 32]
+        @test (@inferred A[2, Base.OneTo(2)]) == Float32[12, 22]
+        @test (@inferred A[2, [3, 1, 3]]) == Float32[32, 12, 32]
+        @test A[2, :] isa Vector{Float32}
+        @test A[2, 3:-1:1] == Float32[32, 22, 12]
+        @test A[2, CountingVec([3, 1])] == Float32[32, 12]
+        cols = OffsetVec([3, 1], -1)
+        @test A[2, cols] == stack(getindex.(states[cols], 2))
+        @test A[2, 2:1] isa Vector{Float32}
+        @test isempty(A[2, 2:1])
+        @test_throws ArgumentError A[2, Int[]]
+        @test_throws BoundsError A[0, :]
+        @test_throws BoundsError A[3, 2:3]
+        @test_throws BoundsError A[3, 2:1]
+        @test_throws BoundsError A[2, 2:4]
+        @test_throws BoundsError A[2, [3, 0, 1]]
+    end
+    @test DiffEqArray(states, 1:3)[:, [3, 1]].t == [3, 1]
+
+    empty_states = Vector{Float32}[]
+    for A in (VectorOfArray(empty_states), DiffEqArray(empty_states, 1:0))
+        @test_throws ArgumentError A[1, :]
+    end
+    ragged = VectorOfArray([[11, 12], [21], [31, 32]])
+    @test ragged[2, :] == [12, 0, 32]
+    @test_throws BoundsError ragged[2, [1, 2, 3]]
+    @test ragged[2, [3, 1]] == [32, 12]
+    offset = VectorOfArray([OffsetVec([11, 12], 1), OffsetVec([21, 22], 1)])
+    @test offset[2, :] == [11, 21]
+    @test_throws BoundsError offset[1, :]
+    custom = VectorOfArray(CountingVec([CountingVec([11, 12]), CountingVec([21, 22])]))
+    @test custom[2, :] == [12, 22]
+    for value in (missing, nothing)
+        nullable = VectorOfArray([Union{Int, typeof(value)}[11, value], Union{Int, typeof(value)}[21, 22]])
+        @test isequal(nullable[1, :], [11, 21])
+        @test typeof(nullable[1, :]) === typeof(stack(getindex.(nullable.u, 1)))
+    end
+
+    slice_bytes(A) = @allocated A[1, :]
+    u = [fill(Float64(i), 8) for i in 1:1_000]
+    for A in (VectorOfArray(u), DiffEqArray(u, 1:1_000))
+        slice_bytes(A)
+        @test slice_bytes(A) <= sizeof(Float64) * length(u) + 512
+    end
+end
+
 @testset "Padded rows preserve scalar elements" begin
     u = [[SVector(11, 12), SVector(13, 14)], [SVector(21, 22)], [SVector(31, 32), SVector(33, 34)]]
     expected = [SVector(13, 14), SVector(0, 0), SVector(33, 34)]

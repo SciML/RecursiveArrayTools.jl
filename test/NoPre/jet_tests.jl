@@ -16,3 +16,11 @@ end
 
 # Check if there are any non-filtered errors
 @test isempty(filtered_reports)
+
+@testset "Dense component slice inference" begin
+    u = [[1.0, 2.0], [3.0, 4.0]]
+    va = VectorOfArray(u)
+    da = DiffEqArray(u, 1:2)
+    JET.@test_opt target_modules = (RecursiveArrayTools,) va[1, :]
+    JET.@test_opt target_modules = (RecursiveArrayTools,) da[1, :]
+end
