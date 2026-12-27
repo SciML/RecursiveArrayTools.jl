@@ -16,3 +16,7 @@ end
 
 # Check if there are any non-filtered errors
 @test isempty(filtered_reports)
+
+JET.@test_opt target_modules = (RecursiveArrayTools,) getindex(
+    ArrayPartition(zeros(500), zeros(2500)), 301:2300
+)
