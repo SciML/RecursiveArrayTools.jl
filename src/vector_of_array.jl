@@ -21,9 +21,9 @@ reads outside an inner array as zero.
 
 # Notes
 
-`VectorOfArray` implements the `AbstractArray` interface. Use `A.u[i]` or
-`A[:, i]` to access an inner array; linear indexing `A[i]` accesses scalar
-elements in column-major order.
+`VectorOfArray` implements the `AbstractArray` interface. Use `A.u[i]` to access a
+stored array, or supply all dimensions, as in `A[:, :, i]` for matrix-valued
+states. Linear indexing `A[i]` accesses scalar elements in column-major order.
 
 # Fields
 
@@ -940,6 +940,13 @@ Base.@propagate_inbounds function Base.getindex(A::AbstractVectorOfArray, _arg, 
                 any(x -> symbolic_type(x) != NotSymbolic(), _arg)
             _getindex(A, symtype, elsymtype, _arg, args...)
         else
+            @boundscheck if 1 <= length(args) < ndims(A) - 1
+                indices = (_arg, args...)
+                # A multidimensional logical index can span several axes.
+                if sum(i -> i isa AbstractArray{Bool} ? ndims(i) : 1, indices) < ndims(A)
+                    throw(BoundsError(A, indices))
+                end
+            end
             _getindex(A, symtype, _arg, args...)
         end
     else

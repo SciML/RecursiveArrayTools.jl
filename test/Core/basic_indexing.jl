@@ -169,6 +169,21 @@ diffeq = DiffEqArray(recs, t)
 @test testa[1:1, 2:3, 1:2] == testva[1:1, 2:3, 1:2]
 @test testa[1:1, 2:3, 1:2] == diffeq[1:1, 2:3, 1:2]
 
+@testset "Incomplete indexing of matrix states" begin
+    u = [[1 2; 3 4], [4 5; 6 7], [7 8; 9 10]]
+    dense = cat(u...; dims = 3)
+    mask = Bool[true false; false true]
+    @test_throws BoundsError dense[:, end]
+    for A in (VectorOfArray(u), DiffEqArray(u, [0.1, 0.2, 0.3]))
+        @test_throws BoundsError A[:, end]
+        @test_throws BoundsError A[:, 1:2]
+        @test_throws BoundsError A[1, end]
+        @test A[end] == dense[end]
+        @test A[:, :, end] == A.u[end] == dense[:, :, end]
+        @test A[mask, 3] == dense[mask, 3]
+    end
+end
+
 # ## Test ragged arrays with zero-padded rectangular interpretation
 t = 1:3
 recs = [[1, 2, 3], [3, 5, 6, 7], [8, 9, 10, 11]]
@@ -335,21 +350,21 @@ w = v .+ 1
 # setindex!
 testva = VectorOfArray([i * ones(3, 3) for i in 1:5])
 testva[:, 2] = 7ones(3, 3)
-@test testva[:, 2] == 7ones(3, 3)
+@test testva[:, :, 2] == 7ones(3, 3)
 testva[:, :] = [2i * ones(3, 3) for i in 1:5]
 for i in 1:5
-    @test testva[:, i] == 2i * ones(3, 3)
+    @test testva[:, :, i] == 2i * ones(3, 3)
 end
 testva[:, 1:2:5] = [5i * ones(3, 3) for i in 1:2:5]
 for i in 1:2:5
-    @test testva[:, i] == 5i * ones(3, 3)
+    @test testva[:, :, i] == 5i * ones(3, 3)
 end
 testva[CartesianIndex(3, 3, 5)] = 64.0
-@test testva[:, 5][3, 3] == 64.0
+@test testva[:, :, 5][3, 3] == 64.0
 @test_throws ArgumentError testva[2, 1:2, :] = 108.0
 testva[2, 1:2, :] .= 108.0
 for i in 1:5
-    @test all(testva[:, i][2, 1:2] .== 108.0)
+    @test all(testva[:, :, i][2, 1:2] .== 108.0)
 end
 testva[:, 3, :] = [3i / 7j for i in 1:3, j in 1:5]
 for j in 1:5
