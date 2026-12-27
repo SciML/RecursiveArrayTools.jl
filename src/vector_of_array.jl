@@ -1774,13 +1774,15 @@ end
     broadcast_axes = axes(bc)
     outer_length = length(last(broadcast_axes))
     parent = find_VoA_parent(bc.args, ndims(bc), outer_length)
+    rank = Val(ndims(bc))
+    prepared = prepare_voa_broadcast(bc, rank, outer_length)
     u = if parent isa AbstractVector
         map(1:outer_length) do i
-            copy(unpack_voa(bc, i, Val(ndims(bc))))
+            copy(unpack_voa(prepared, i, rank))
         end
     else
         map(enumerate(Iterators.product(axes(parent)...))) do (i, _)
-            copy(unpack_voa(bc, i, Val(ndims(bc))))
+            copy(unpack_voa(prepared, i, rank))
         end
     end
     return VectorOfArray(rewrap(parent, u))
@@ -1799,16 +1801,19 @@ for type in (
         )
         bc = Broadcast.flatten(bc)
         check_broadcast_destination(dest, bc)
-        @inbounds for i in 1:length(dest.u)
+        rank = Val(ndims(dest))
+        outer_length = length(dest.u)
+        prepared = prepare_voa_broadcast(bc, rank, outer_length)
+        @inbounds for i in 1:outer_length
             # Use dest.u[i] directly to get the actual inner array without
             # zero-padding (dest[:, i] zero-pads ragged arrays, causing
             # DimensionMismatch when the source inner array has a different size)
             inner = dest.u[i]
             if inner isa AbstractArray
                 if ArrayInterface.ismutable(inner)
-                    Broadcast.materialize!(inner, unpack_voa(bc, i, Val(ndims(dest))))
+                    Broadcast.materialize!(inner, unpack_voa(prepared, i, rank))
                 else
-                    inner_bc = unpack_voa(bc, i, Val(ndims(dest)))
+                    inner_bc = unpack_voa(prepared, i, rank)
                     unpacked = instantiate_slice(inner_bc, inner)
                     arr_type = StaticArraysCore.similar_type(inner)
                     dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
@@ -1820,7 +1825,7 @@ for type in (
                     end
                 end
             else
-                dest.u[i] = copy(unpack_voa(bc, i, Val(ndims(dest))))
+                dest.u[i] = copy(unpack_voa(prepared, i, rank))
             end
         end
         return dest
@@ -1837,7 +1842,9 @@ struct _UnpackVOA{N} end
     if !(dims isa Colon)
         return mapreduce(f, op, copy(bc); dims, init)
     end
-    return _mapreduce_bc_homog(f, op, _UnpackVOA{D}(), bc, length(last(axes(bc))), init)
+    outer_length = length(last(axes(bc)))
+    prepared = prepare_voa_broadcast(bc, Val(D), outer_length)
+    return _mapreduce_bc_homog(f, op, _UnpackVOA{D}(), prepared, outer_length, init)
 end
 
 ## broadcasting utils
@@ -1868,6 +1875,35 @@ _narrays(args::AbstractVectorOfArray) = length(args.u)
 _narrays(args::Tuple{Any}) = _narrays(args[1])
 _narrays(::Any) = 0
 
+# Lower-rank operands are shared by every output slice. Materialize GPU operands
+# once on their backend so the inner broadcast can read them in a kernel.
+@inline function prepare_voa_broadcast(bc::Broadcast.Broadcasted, rank, outer_length)
+    return iszero(outer_length) ? bc : prepare_voa_operand(bc, rank)
+end
+
+@inline function prepare_voa_operand(bc::Broadcast.Broadcasted, rank)
+    args = map(arg -> prepare_voa_operand(arg, rank), bc.args)
+    return Broadcast.Broadcasted(bc.style, bc.f, args, bc.axes)
+end
+
+prepare_voa_operand(x, rank) = x
+
+@inline function prepare_voa_operand(x::AbstractVectorOfArray{T, M}, ::Val{N}) where {T, M, N}
+    M < N && length(x.u) > 1 || return x
+    slice_type = eltype(x.u)
+    isconcretetype(slice_type) && !(slice_type <: GPUArraysCore.AnyGPUArray) && return x
+    gpu_index = findfirst(u -> u isa GPUArraysCore.AnyGPUArray, x.u)
+    isnothing(gpu_index) && return x
+    _needs_padded_stack(x.u, M - 1) || return stack(vec(x.u))
+
+    padded = similar(x.u[gpu_index], T, size(x))
+    fill!(padded, zero(T))
+    for (i, slice) in enumerate(x.u)
+        copyto!(view(padded, axes(slice)..., i), slice)
+    end
+    return padded
+end
+
 # Slice along the destination's outer dimension; lower-dimensional arguments
 # broadcast across all inner arrays.
 @inline function unpack_voa(bc::Broadcast.Broadcasted, i, n)
@@ -1878,8 +1914,6 @@ function unpack_voa(x::AbstractVectorOfArray{T, M}, i, n::Val{N}) where {T, M, N
     # A wrapper left in the inner broadcast hands static materializers its dynamic axes.
     if M < N
         length(x.u) == 1 && return x.u[1]
-        # GPU kernels cannot capture a host wrapper view; stack slices on their backend.
-        any(u -> u isa GPUArraysCore.AnyGPUArray, x.u) && return stack(x.u)
         return view(x, ntuple(_ -> Colon(), Val(M))...)
     end
     M == N && return x.u[length(x.u) == 1 ? 1 : i]

@@ -16,9 +16,11 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
     ) where {S}
     if FastBroadcast.use_fast_broadcast(S)
         RecursiveArrayTools.check_broadcast_destination(dst, bc)
+        rank = Val(ndims(dst))
+        prepared = RecursiveArrayTools.prepare_voa_broadcast(bc, rank, length(dst.u))
         @batch for i in 1:length(dst.u)
             dst.u[i] = RecursiveArrayTools.materialize_static_slice(
-                dst.u[i], RecursiveArrayTools.unpack_voa(bc, i, Val(ndims(dst)))
+                dst.u[i], RecursiveArrayTools.unpack_voa(prepared, i, rank)
             )
         end
     else

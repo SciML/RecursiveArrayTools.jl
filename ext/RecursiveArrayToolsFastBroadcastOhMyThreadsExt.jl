@@ -19,9 +19,11 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
         ) where {S <: Union{Nothing, Broadcast.BroadcastStyle}}
         if FastBroadcast.use_fast_broadcast(S)
             RecursiveArrayTools.check_broadcast_destination(dst, bc)
+            rank = Val(ndims(dst))
+            prepared = RecursiveArrayTools.prepare_voa_broadcast(bc, rank, length(dst.u))
             tforeach(eachindex(dst.u); scheduler = TeamScheduler()) do i
                 dst.u[i] = RecursiveArrayTools.materialize_static_slice(
-                    dst.u[i], RecursiveArrayTools.unpack_voa(bc, i, Val(ndims(dst)))
+                    dst.u[i], RecursiveArrayTools.unpack_voa(prepared, i, rank)
                 )
             end
         else
