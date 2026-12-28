@@ -153,7 +153,7 @@ function Base.Array(
         A <:
         AbstractVector{<:Number},
     }
-    return VA.u
+    return firstindex(VA.u) == 1 ? VA.u : VA.u[begin:end]
 end
 function Base.Matrix(
         VA::AbstractVectorOfArray{
@@ -207,7 +207,7 @@ function Base.Vector(
         A <:
         AbstractVector{<:Number},
     }
-    return VA.u
+    return firstindex(VA.u) == 1 ? VA.u : VA.u[begin:end]
 end
 function Base.Array(VA::AbstractVectorOfArray{T, N}) where {T, N}
     u = _columns(VA.u)
@@ -603,9 +603,9 @@ Base.IndexStyle(::Type{<:AbstractVectorOfArray}) = IndexCartesian()
 
 # The columns of an `AbstractVectorOfArray` are numbered `1:length(A.u)` whatever the axes
 # of `A.u` are. `_column_index(A.u, j)` is where column `j` is stored in `A.u`, and
-# `_columns(A.u)` is `A.u` itself if it is 1-based and a 1-based copy otherwise.
+# `_columns(A.u)` is `A.u` itself if it is 1-based and a 1-based view of it otherwise.
 @inline _column_index(u, j) = j + firstindex(u) - 1
-@inline _columns(u) = firstindex(u) == 1 ? u : u[begin:end]
+@inline _columns(u) = firstindex(u) == 1 ? u : view(u, firstindex(u):lastindex(u))
 
 ## Linear indexing: convert to Cartesian and dispatch to the N-ary getindex
 Base.@propagate_inbounds function Base.getindex(A::AbstractVectorOfArray{T, N}, i::Int) where {T, N}

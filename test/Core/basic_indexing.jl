@@ -570,6 +570,17 @@ end
     A = offset_outer(rectangular)
     @test view(A, :, 3) == [5.0, 6.0]
     @test A[:, [true, false, true]].u == rectangular[[1, 3]]
+    @test A[:, [3, 1]].u == rectangular[[3, 1]]
+    @test A[:, 3:-1:2].u == rectangular[3:-1:2]
+    @test A[1, [true, false, true]] == [1.0, 5.0]
+    @test_throws BoundsError A[:, 3:4]
+    if A isa DiffEqArray
+        @test A[:, 2:3].t == A[:, [false, true, true]].t == [0.2, 0.3]
+        @test A[:, :].t == [0.1, 0.2, 0.3]
+        both_offset = DiffEqArray(A.u, OffsetArray([0.1, 0.2, 0.3], offset))
+        @test both_offset[:, 2:3].t == [0.2, 0.3]
+        @test both_offset[:, :].t == [0.1, 0.2, 0.3]
+    end
     A[:, 1] = [10.0, 20.0]
     A[:, 2:3] = [[30.0, 40.0], [50.0, 60.0]]
     @test parent(A.u) == [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]]
@@ -591,6 +602,19 @@ end
     @test parent(N1.u) == [1.0, 2.0, 4.0]
     @test_throws BoundsError N1[0]
     @test_throws BoundsError N1[4]
+    @test Array(N1) == Vector(N1) == [1.0, 2.0, 4.0]
+end
+
+@testset "Slicing an offset outer container allocates only the selection" begin
+    n = 10_000
+    first_two(A) = A[:, 1:2]
+    first_row(A) = A[1, 1:2]
+    slice_allocations(f, A) = @allocated f(A)
+    A = VectorOfArray(OffsetArray(fill([1.0], n), -1))
+    for f in (first_two, first_row)
+        slice_allocations(f, A)
+        @test slice_allocations(f, A) < sizeof(Int) * n ÷ 10
+    end
 end
 
 @testset "Offset outer container, CartesianIndex longer than ndims(A)" begin
