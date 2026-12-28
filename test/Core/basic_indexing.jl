@@ -1,5 +1,6 @@
 using RecursiveArrayTools, Test
 using RecursiveArrayToolsShorthandConstructors
+using OffsetArrays: OffsetArray
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
 # array is not scanned once per column of an `AbstractVectorOfArray`.
@@ -563,8 +564,10 @@ end
         @test A[2, :] isa Vector{Float32}
         @test A[2, 3:-1:1] == Float32[32, 22, 12]
         @test A[2, CountingVec([3, 1])] == Float32[32, 12]
-        cols = OffsetVec([3, 1], -1)
-        @test A[2, cols] == stack(getindex.(states[cols], 2))
+        cols = OffsetArray([3, 1], -1)
+        res = A[2, cols]
+        @test axes(res) == axes(cols)
+        @test res[0] == 32.0f0 && res[1] == 12.0f0
         @test A[2, 2:1] isa Vector{Float32}
         @test isempty(A[2, 2:1])
         @test_throws ArgumentError A[2, Int[]]
