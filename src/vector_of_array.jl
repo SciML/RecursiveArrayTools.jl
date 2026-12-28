@@ -570,8 +570,8 @@ function SymbolicIndexingInterface.is_parameter_timeseries(
     ) where {T, N, A, B, F, S, D <: ParameterIndexingProxy, I}
     return Timeseries()
 end
-SymbolicIndexingInterface.state_values(A::AbstractDiffEqArray) = A.u
-SymbolicIndexingInterface.current_time(A::AbstractDiffEqArray) = A.t
+SymbolicIndexingInterface.state_values(A::AbstractDiffEqArray) = _columns(A.u)
+SymbolicIndexingInterface.current_time(A::AbstractDiffEqArray) = _columns(A.t)
 SymbolicIndexingInterface.parameter_values(A::AbstractDiffEqArray) = A.p
 # Need explicit 2-arg method since AbstractDiffEqArray <: AbstractArray
 # and SymbolicIndexingInterface defines parameter_values(::AbstractArray, i) = arr[i]
@@ -605,7 +605,10 @@ Base.IndexStyle(::Type{<:AbstractVectorOfArray}) = IndexCartesian()
 # of `A.u` are. `_column_index(A.u, j)` is where column `j` is stored in `A.u`, and
 # `_columns(A.u)` is `A.u` itself if it is 1-based and a 1-based view of it otherwise.
 @inline _column_index(u, j) = j + firstindex(u) - 1
-@inline _columns(u) = firstindex(u) == 1 ? u : view(u, firstindex(u):lastindex(u))
+@inline _columns(u) = u
+@inline function _columns(u::AbstractArray)
+    return firstindex(u) == 1 ? u : view(u, firstindex(u):lastindex(u))
+end
 
 ## Linear indexing: convert to Cartesian and dispatch to the N-ary getindex
 Base.@propagate_inbounds function Base.getindex(A::AbstractVectorOfArray{T, N}, i::Int) where {T, N}
@@ -1050,6 +1053,8 @@ Base.@propagate_inbounds function Base.setindex!(
             )
         end
     end
+    # Callers reach this under `@inbounds`, and `inner_I` was only checked by size
+    firstindex(VA.u) == 1 || checkbounds(u_col, inner_I...)
     return u_col[inner_I...] = v
 end
 
@@ -1081,6 +1086,8 @@ Base.@propagate_inbounds function Base.getindex(
             end
         end
         if in_inner_bounds
+            # `u_col` may have offset axes too, which the size check above ignores
+            firstindex(u) == 1 || checkbounds(u_col, inner_I...)
             return @inbounds u_col[inner_I...]
         end
     end
@@ -1776,6 +1783,8 @@ end
             copy(unpack_voa(bc, i))
         end
     end
+    # `u` is 1-based and may have a new eltype; `parent`'s type would undo both
+    firstindex(parent) == 1 || return VectorOfArray(u)
     return VectorOfArray(rewrap(parent, u))
 end
 

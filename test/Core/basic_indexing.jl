@@ -1,4 +1,5 @@
 using RecursiveArrayTools, Test, OffsetArrays, StaticArrays
+using SymbolicIndexingInterface: current_time, state_values
 using RecursiveArrayToolsShorthandConstructors
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
@@ -591,6 +592,11 @@ end
     A .= 0
     @test all(iszero, parent(A.u)[3])
 
+    A = offset_outer([Float32[1], Float32[2], Float32[3]])
+    @test Array(A .+ 1.0e-8) == Array(A) .+ 1.0e-8
+    @test eltype(A .> 1) == Bool
+    @test Array(A .> 1) == [false true true]
+
     S = wrap(OffsetArray([SVector(1.0, 2.0), SVector(3.0, 4.0), SVector(5.0, 6.0)], offset))
     S .= S .* 2
     @test parent(S.u) == [[2.0, 4.0], [6.0, 8.0], [10.0, 12.0]]
@@ -615,6 +621,39 @@ end
         slice_allocations(f, A)
         @test slice_allocations(f, A) < sizeof(Int) * n ÷ 10
     end
+end
+
+@testset "Offset outer container of offset inner arrays stays in bounds" begin
+    # Only a size check guards the inner read, so column 1 would reach `stored[4]`
+    stored = [1, 2, 3, 999]
+    A = VectorOfArray(OffsetArray([OffsetArray(view(stored, 1:3), -1)], -1))
+    unchecked_get(A, I...) = @inbounds A[I...]
+    unchecked_set!(A, v, I...) = @inbounds A[I...] = v
+    for I in ((3,), (3, 1), (CartesianIndex(3, 1),))
+        @test_throws BoundsError unchecked_get(A, I...)
+        @test_throws BoundsError unchecked_set!(A, 0, I...)
+    end
+    @test stored == [1, 2, 3, 999]
+end
+
+@testset "Offset outer container, symbolic indexing" begin
+    states() = [[10, 1], [20, 2], [30, 3]]
+    offset_t(offset) = offset == 0 ? [1, 2, 3] : OffsetArray([1, 2, 3], offset)
+    for u_offset in (-1, 3), t_offset in (0, u_offset)
+        A = DiffEqArray(OffsetArray(states(), u_offset), offset_t(t_offset); variables = [:x, :y])
+        @test [A[:x, j] for j in 1:3] == [A[1, j] for j in 1:3] == [10, 20, 30]
+        @test A[:x] == A[:x, :] == [10, 20, 30]
+        @test A[:y, 2:3] == [2, 3]
+        @test_throws BoundsError A[:x, 0]
+        @test_throws BoundsError A[:x, 4]
+        @test [current_time(A, j) for j in 1:3] == [1, 2, 3]
+        state_values(A)[2] = [40, 4]
+        @test parent(A.u)[2] == [40, 4]
+    end
+
+    B = DiffEqArray(states(), [1, 2, 3]; variables = [:x, :y])
+    @test (@inferred state_values(B)) === B.u
+    @test (@inferred current_time(B)) === B.t
 end
 
 @testset "Offset outer container, CartesianIndex longer than ndims(A)" begin
