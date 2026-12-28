@@ -293,6 +293,64 @@ for sizes in S
     @test all([x[i] == y_array[i] for i in eachindex(x)])
 end
 
+@testset "Mismatched partition copyto!" begin
+    src = ArrayPartition([1, 2, 3], reshape([4, 5, 6, 7], 2, 2), [8])
+    dest = ArrayPartition(zeros(Int, 2, 2), zeros(Int, 4))
+    @test copyto!(dest, src) === dest
+    @test dest.x == ([1 3; 2 4], [5, 6, 7, 8])
+
+    src = ArrayPartition(Int[], [1, 2], Int[], [3], Int[])
+    dest = ArrayPartition(Int[], zeros(Int, 1), Int[], zeros(Int, 2), Int[])
+    @test copyto!(dest, src) === dest
+    @test dest.x == (Int[], [1], Int[], [2, 3], Int[])
+    @test copyto!(ArrayPartition(), ArrayPartition(Int[])) == ArrayPartition()
+    @test copyto!(dest, dest) === dest
+    @test_throws AssertionError copyto!(dest, ArrayPartition([1, 2]))
+
+    src = ArrayPartition(Vector{String}(undef, 2), ["c"])
+    dest = ArrayPartition(["x"], ["y", "z"])
+    @test_throws UndefRefError copyto!(dest, src)
+
+    src = ArrayPartition([1, 2], Float32[3.5, 4.5])
+    dest = ArrayPartition(zeros(1), zeros(3))
+    @test copyto!(dest, src) === dest
+    @test dest.x == ([1.0], [2.0, 3.5, 4.5])
+    copy_allocations(d, s) = @allocated (copyto!(d, s); nothing)
+    copy_allocations(dest, src)
+    @test copy_allocations(dest, src) == 0
+
+    src = ArrayPartition(OffsetArray([1, 2], -1:0), [3, 4])
+    offset = OffsetArray(zeros(Int, 3), 0:2)
+    dest = ArrayPartition(zeros(Int, 1), offset)
+    copyto!(dest, src)
+    @test dest.x[1] == [1]
+    @test parent(offset) == [2, 3, 4]
+
+    cart = PermutedDimsArray(zeros(Int, 2, 2), (2, 1))
+    copyto!(ArrayPartition(cart), ArrayPartition([1], [2, 3, 4]))
+    @test cart == [1 3; 2 4]
+end
+
+@testset "Aliasing mismatched partition copyto!" begin
+    data = [1, 2, 3, 4, 5]
+    src = ArrayPartition(view(data, 1:4))
+    dest = ArrayPartition(view(data, 2:3), view(data, 4:5))
+    @test copyto!(dest, src) === dest
+    @test data == [1, 1, 2, 3, 4]
+
+    shared = [3, 4]
+    src = ArrayPartition([1, 2], shared)
+    dest = ArrayPartition(shared, zeros(Int, 1), zeros(Int, 1))
+    @test copyto!(dest, src) === dest
+    @test dest.x == ([1, 2], [3], [4])
+
+    shared = [3, 4]
+    src = ArrayPartition([1, 2], ArrayPartition(shared))
+    dest = ArrayPartition(shared, zeros(Int, 1), zeros(Int, 1))
+    copyto!(dest, src)
+    @test dest.x == ([1, 2], [3], [4])
+end
+
 # Non-allocating broadcast
 xce0 = AP[zeros(2), [0.0]]
 xcde0 = copy(xce0)
