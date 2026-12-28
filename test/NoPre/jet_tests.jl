@@ -1,5 +1,10 @@
 using JET, Test, RecursiveArrayTools
 
+let u = [ArrayPartition(ones(Float32, 2), ones(Float32, 3))]
+    JET.@test_opt target_modules = (RecursiveArrayTools,) Array(first(u))
+    JET.@test_opt target_modules = (RecursiveArrayTools,) Array(VectorOfArray(u))
+end
+
 # Get all reports first
 result = JET.report_package(RecursiveArrayTools; target_modules = (RecursiveArrayTools,))
 reports = JET.get_reports(result)

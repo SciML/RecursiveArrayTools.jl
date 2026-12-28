@@ -87,6 +87,15 @@ loss(x)
 @test Zygote.gradient(loss10, x)[1] == ForwardDiff.gradient(loss10, x)
 @test Zygote.gradient(loss11, x)[1] == ForwardDiff.gradient(loss11, x)
 
+@testset "Array conversion of partitioned states" begin
+    p = Float64[1, 2]
+    for wrap in (VectorOfArray, u -> DiffEqArray(u, 1:2))
+        f(x) = sum(abs2, Array(wrap([ArrayPartition(x, 2x), ArrayPartition(3x, 4x)])))
+        @test ForwardDiff.gradient(f, p) == 60p
+        @test Zygote.gradient(f, p)[1] == 60p
+    end
+end
+
 voa = RecursiveArrayTools.VectorOfArray(fill(rand(3), 3))
 voa_gs, = Zygote.gradient(voa) do x
     sum(sum.(x.u))
