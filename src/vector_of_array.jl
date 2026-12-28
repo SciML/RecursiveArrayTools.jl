@@ -1054,7 +1054,7 @@ Base.@propagate_inbounds function Base.setindex!(
         end
     end
     # Callers reach this under `@inbounds`, and `inner_I` was only checked by size
-    firstindex(VA.u) == 1 || checkbounds(u_col, inner_I...)
+    firstindex(VA.u) != 1 && u_col isa AbstractArray && checkbounds(u_col, inner_I...)
     return u_col[inner_I...] = v
 end
 
@@ -1087,7 +1087,7 @@ Base.@propagate_inbounds function Base.getindex(
         end
         if in_inner_bounds
             # `u_col` may have offset axes too, which the size check above ignores
-            firstindex(u) == 1 || checkbounds(u_col, inner_I...)
+            firstindex(u) != 1 && u_col isa AbstractArray && checkbounds(u_col, inner_I...)
             return @inbounds u_col[inner_I...]
         end
     end

@@ -634,6 +634,9 @@ end
         @test_throws BoundsError unchecked_set!(A, 0, I...)
     end
     @test stored == [1, 2, 3, 999]
+
+    tuples = VectorOfArray(OffsetArray([(11, 12), (21, 22)], -1), (2, 2))
+    @test [tuples[i, j] for i in 1:2, j in 1:2] == [11 21; 12 22]
 end
 
 @testset "Offset outer container, symbolic indexing" begin
