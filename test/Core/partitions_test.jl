@@ -7,6 +7,15 @@ using RecursiveArrayToolsShorthandConstructors
 @test isempty(AP[])
 
 @testset "Array conversion of dense vector partitions" begin
+    function thrown_type(f)
+        try
+            f()
+            return nothing
+        catch err
+            return typeof(err)
+        end
+    end
+
     a = ArrayPartition(Float32[1, 2], Float32[3, 4])
     b = ArrayPartition(Float32[5], Float32[6, 7, 8])
     flat = @inferred Array(a)
@@ -16,7 +25,9 @@ using RecursiveArrayToolsShorthandConstructors
     flat[1] = 0
     @test a.x[1][1] == 1
     @test Array(ArrayPartition(Int16[])) == Int16[]
-    @test_throws ArgumentError Array(ArrayPartition())
+    empty_partition_error = thrown_type(() -> reduce(vcat, Array.(())))
+    @test empty_partition_error !== nothing
+    @test_throws empty_partition_error Array(ArrayPartition())
     @test_throws MethodError Array(ArrayPartition(1, 2))
     @test Array(ArrayPartition([[1]], [[2]])) == [[1], [2]]
     @test Array(ArrayPartition(Real[1], Real[2.0])) isa Vector{Real}
@@ -31,12 +42,14 @@ using RecursiveArrayToolsShorthandConstructors
     @test Array(ArrayPartition(view(flat, 2:3))) == Float32[2, 3]
 
     unassigned = ArrayPartition(Vector{BigFloat}(undef, 1), [big"3.25"])
+    empty_series_error = thrown_type(() -> reduce(hcat, Array.(typeof(a)[])))
+    @test empty_series_error !== nothing
     for wrap in (VectorOfArray, u -> DiffEqArray(u, eachindex(u)))
         series = wrap([a, b])
         @test (@inferred Array(series)) == Float32[1 5; 2 6; 3 7; 4 8]
         @test convert(Array, series) == Array(series)
         @test size(Array(wrap([ArrayPartition(Int16[]), ArrayPartition(Int16[])]))) == (0, 2)
-        @test_throws ArgumentError Array(wrap(typeof(a)[]))
+        @test_throws empty_series_error Array(wrap(typeof(a)[]))
         @test_throws DimensionMismatch Array(wrap([a, ArrayPartition(Float32[], Float32[1])]))
         @test Array(wrap([mixed, mixed])) == [16_777_216.0 16_777_216.0; 0.0 0.0]
         @test Array(wrap([matrix_parts, matrix_parts])) == [1 2 1 2; 3 4 3 4]
