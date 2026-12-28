@@ -110,8 +110,6 @@ Base.zero(A::ArrayPartition, dims::NTuple{N, Int}) where {N} = zero(A)
 
 ## Array
 
-_array_partition_concat(A::ArrayPartition) = reduce(vcat, Array.(A.x))
-
 @inline function _can_copy_dense_vectors(A::ArrayPartition{T, S}) where {T, S}
     return isconcretetype(T) && S <: Tuple{Vector{T}, Vararg{Vector{T}}}
 end
@@ -120,7 +118,7 @@ function Base.Array(A::ArrayPartition{T}) where {T}
     if _can_copy_dense_vectors(A)
         return copyto!(Vector{T}(undef, length(A)), A)
     end
-    return _array_partition_concat(A)
+    return reduce(vcat, Array.(A.x))
 end
 
 function Base.Array(
@@ -141,8 +139,11 @@ function Base.Array(
         n = length(first(u))
         if all(x -> length(x) == n, u)
             result = Matrix{T}(undef, n, length(u))
-            for j in eachindex(u)
-                copyto!(view(result, :, j), u[j])
+            offset = 1
+            for state in u, p in state.x
+                m = length(p)
+                copyto!(result, offset, p, 1, m)
+                offset += m
             end
             return result
         end

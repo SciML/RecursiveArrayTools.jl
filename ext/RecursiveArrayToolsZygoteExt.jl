@@ -119,10 +119,6 @@ end
     A.x, literal_ArrayPartition_x_adjoint
 end
 
-@adjoint function Base.Array(A::ArrayPartition)
-    return Zygote.pullback(RecursiveArrayTools._array_partition_concat, A)
-end
-
 @adjoint function Base.Array(VA::AbstractVectorOfArray)
     adj = let VA = VA
         function Array_adjoint(y)

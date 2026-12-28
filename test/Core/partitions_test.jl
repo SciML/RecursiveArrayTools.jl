@@ -30,6 +30,7 @@ using RecursiveArrayToolsShorthandConstructors
     @test_throws DimensionMismatch Array(ArrayPartition([1 2], reshape([3], 1, 1)))
     @test Array(ArrayPartition(view(flat, 2:3))) == Float32[2, 3]
 
+    unassigned = ArrayPartition(Vector{BigFloat}(undef, 1), [big"3.25"])
     for wrap in (VectorOfArray, u -> DiffEqArray(u, eachindex(u)))
         series = wrap([a, b])
         @test (@inferred Array(series)) == Float32[1 5; 2 6; 3 7; 4 8]
@@ -41,6 +42,26 @@ using RecursiveArrayToolsShorthandConstructors
         @test Array(wrap([matrix_parts, matrix_parts])) == [1 2 1 2; 3 4 3 4]
         @test Array(wrap(ArrayPartition[ArrayPartition(Int16[1]), ArrayPartition(Float32[2])])) == Float32[1 2]
         @test eltype(Array(wrap([ArrayPartition(Real[1]), ArrayPartition(Real[2.0])]))) === Real
+        refs = Array(wrap([unassigned, unassigned]))
+        @test !isassigned(refs, 1, 1) && !isassigned(refs, 1, 2)
+        @test refs[2, 1] == refs[2, 2] == big"3.25"
+    end
+end
+
+@testset "Dense partition Array conversion allocations" begin
+    conversion_allocations(a) = @allocated Array(a)
+
+    ap = ArrayPartition(ones(1024), fill(2.0, 1024))
+    u = fill(ap, 8)
+    expected = vcat(ap.x...)
+    for (a, result) in (
+            (ap, expected),
+            (VectorOfArray(u), repeat(expected, 1, length(u))),
+            (DiffEqArray(u, eachindex(u)), repeat(expected, 1, length(u))),
+        )
+        @test Array(a) == result
+        conversion_allocations(a)
+        @test conversion_allocations(a) < 1.5 * sizeof(result)
     end
 end
 
