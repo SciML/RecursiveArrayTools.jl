@@ -17,7 +17,8 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
     if FastBroadcast.use_fast_broadcast(S)
         @batch for i in 1:length(dst.u)
             unpacked = RecursiveArrayTools.unpack_voa(bc, i)
-            dst.u[i] = StaticArraysCore.similar_type(dst.u[i])(
+            k = RecursiveArrayTools._column_index(dst.u, i)
+            dst.u[k] = StaticArraysCore.similar_type(dst.u[k])(
                 unpacked[j]
                     for j in eachindex(unpacked)
             )

@@ -18,9 +18,10 @@ const AbstractVectorOfSArray = AbstractVectorOfArray{
             bc::Broadcast.Broadcasted{S}
         ) where {S <: Union{Nothing, Broadcast.BroadcastStyle}}
         if FastBroadcast.use_fast_broadcast(S)
-            tforeach(eachindex(dst.u); scheduler = TeamScheduler()) do i
+            tforeach(1:length(dst.u); scheduler = TeamScheduler()) do i
                 unpacked = RecursiveArrayTools.unpack_voa(bc, i)
-                dst.u[i] = StaticArraysCore.similar_type(dst.u[i])(
+                k = RecursiveArrayTools._column_index(dst.u, i)
+                dst.u[k] = StaticArraysCore.similar_type(dst.u[k])(
                     unpacked[j]
                         for j in eachindex(unpacked)
                 )

@@ -58,7 +58,9 @@ module RecursiveArrayTools
     Concrete subtypes must also implement `size`, `getindex`, and `setindex!` as
     appropriate for their storage. They must preserve the column-major convention:
     `A[I..., j]` indexes `A.u[j]`, and `A[:, j]` returns that inner array (or its
-    rectangular, zero-padded view when the inner arrays are ragged). The generic
+    rectangular, zero-padded view when the inner arrays are ragged). Columns are
+    numbered from 1 by position: if `u` has offset axes, column `j` is its `j`-th
+    entry rather than `A.u[j]`. The generic
     copying, filling, conversion, and component-series functions in
     `RecursiveArrayTools` are defined in terms of this contract.
 

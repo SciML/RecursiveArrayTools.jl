@@ -23,9 +23,10 @@ function Base.setindex!(
         VA::VectorOfStructArray{T, N}, v,
         I::Int...
     ) where {T, N}
-    u_I = VA.u[I[end]]
+    k = RecursiveArrayTools._column_index(VA.u, I[end])
+    u_I = VA.u[k]
     u_I[Base.front(I)...] = v
-    return VA.u[I[end]] = u_I
+    return VA.u[k] = u_I
 end
 
 for (type, N_expr) in [

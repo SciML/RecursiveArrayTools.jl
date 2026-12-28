@@ -1,4 +1,4 @@
-using RecursiveArrayTools, Test
+using RecursiveArrayTools, Test, OffsetArrays, StaticArrays
 using RecursiveArrayToolsShorthandConstructors
 
 # Counts calls to `size` on its wrapped vector, used to check that an inner
@@ -485,10 +485,10 @@ end
     @test_throws BoundsError O2[4, 1]
 end
 
-@testset "getindex fast path rejects a non-1-based VA.u container" begin
+@testset "getindex fast path uses 1-based columns for a non-1-based VA.u container" begin
     # VectorOfArray(::AbstractVector{VT}) stores a non-1-based container (like
-    # OffsetVec) as-is; this is the same column-index mistake as the inner-axis
-    # case above, one level up.
+    # OffsetVec) as-is, but `A`'s own columns are numbered `1:length(u)`: column
+    # `j` is the `j`-th stored array, whatever index `u` keeps it at.
     cols = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]
     C0 = VectorOfArray(OffsetVec(cols, -1)) # axes 0:3
     C2 = VectorOfArray(OffsetVec(cols, 1)) # axes 2:5
@@ -498,19 +498,121 @@ end
     @test_throws BoundsError C0[CartesianIndex(1, 0)]
     @test_throws BoundsError C2[1, 5]
     @test_throws BoundsError C2[2, 5]
-
-    # a column inside both `1:length(u)` and `u`'s own axes still returns the
-    # stored value
-    @test C0[1, 1] == 3.0
-    @test C0[1, 3] == 7.0
-    @test C2[1, 2] == 1.0
-    @test C2[1, 4] == 5.0
-
-    # a column inside `1:length(u)` but outside `u`'s own axes still throws,
-    # matching master (indexing `u` itself fails natively there)
-    @test_throws BoundsError C0[1, 4]
-    @test_throws BoundsError C2[1, 1]
     @test_throws BoundsError C2[1, 6]
+
+    @test C0[1, 1] == cols[1][1]
+    @test C0[1, 3] == cols[3][1]
+    @test C0[1, 4] == cols[4][1] # `u` itself has no index 4
+    @test C2[1, 1] == cols[1][1] # `u` itself has no index 1
+    @test C2[1, 2] == cols[2][1]
+    @test C2[1, 4] == cols[4][1]
+end
+
+@testset "Offset outer container, offset $offset, $name" for offset in (-1, 3),
+        (name, wrap) in (
+            ("VectorOfArray", VectorOfArray),
+            ("DiffEqArray", u -> DiffEqArray(u, [0.1, 0.2, 0.3])),
+        )
+
+    offset_outer(cols) = wrap(OffsetArray(deepcopy(cols), offset))
+    linear_getindex(A, i) = A[i]
+
+    A = offset_outer([fill(1.0, 2), fill(2.0, 2), fill(3.0, 2)])
+    @test linear_getindex(A, 1) == 1.0
+    @test linear_getindex(A, 6) == 3.0
+
+    rectangular = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+    ragged = [[1.0, 2.0], [3.0], [4.0, 5.0, 6.0]]
+    matrices = [[1.0 3.0; 2.0 4.0], [5.0 7.0; 6.0 8.0], [9.0 11.0; 10.0 12.0]]
+    for (cols, dense) in (
+            (rectangular, [1.0 3.0 5.0; 2.0 4.0 6.0]),
+            (ragged, [1.0 3.0 4.0; 2.0 0.0 5.0; 0.0 0.0 6.0]),
+            (matrices, reshape(collect(1.0:12.0), 2, 2, 3)),
+        )
+        A = offset_outer(cols)
+        leading = ntuple(_ -> Colon(), ndims(A) - 1)
+        @test size(A) == size(dense)
+        @test [A[i] for i in 1:length(A)] == vec(dense)
+        @test [A[I] for I in CartesianIndices(A)] == dense
+        @test [A[Tuple(I)...] for I in CartesianIndices(A)] == dense
+        @test Array(A) == Array{Float64}(A) == dense
+        @test all(A[leading..., j] == dense[leading..., j] for j in 1:3)
+        @test A[1, leading[2:end]..., :] == dense[1, leading[2:end]..., :]
+        @test A[1, leading[2:end]..., 2:3] == dense[1, leading[2:end]..., 2:3]
+        @test Array(A[leading..., 2:3]) == Array(wrap(cols))[leading..., 2:3]
+        @test Array(A[leading..., :]) == dense
+        for i in (0, length(A) + 1)
+            @test_throws BoundsError A[i]
+            @test_throws BoundsError A[i] = 1.0
+        end
+        first_row = ntuple(_ -> 1, ndims(A) - 1)
+        for j in (0, 4)
+            @test_throws BoundsError A[first_row..., j]
+            @test_throws BoundsError A[first_row..., j] = 1.0
+            @test_throws BoundsError A[CartesianIndex(first_row..., j)]
+            @test_throws BoundsError A[CartesianIndex(first_row..., j)] = 1.0
+            @test_throws BoundsError A[leading..., j]
+            @test_throws BoundsError view(A, leading..., j)
+        end
+
+        # every write lands in the inner array that a read of the same index uses
+        cartesian = CartesianIndices(dense)
+        for index in (i -> (i,), i -> (cartesian[i],), i -> Tuple(cartesian[i]))
+            A = offset_outer(cols)
+            for j in 1:3, i in eachindex(cols[j])
+                I = CartesianIndices(cols[j])[i]
+                A[index(LinearIndices(dense)[I, j])...] = 100.0 * j + i
+            end
+            @test parent(A.u) == [reshape(100.0 * j .+ eachindex(cols[j]), size(cols[j])) for j in 1:3]
+        end
+    end
+
+    A = offset_outer(rectangular)
+    @test view(A, :, 3) == [5.0, 6.0]
+    @test A[:, [true, false, true]].u == rectangular[[1, 3]]
+    A[:, 1] = [10.0, 20.0]
+    A[:, 2:3] = [[30.0, 40.0], [50.0, 60.0]]
+    @test parent(A.u) == [[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]]
+    A[2, :] = [7.0, 8.0, 9.0]
+    @test parent(A.u) == [[10.0, 7.0], [30.0, 8.0], [50.0, 9.0]]
+    A .= wrap(rectangular) .+ 1
+    @test parent(A.u) == [[2.0, 3.0], [4.0, 5.0], [6.0, 7.0]]
+    A .= 0
+    @test all(iszero, parent(A.u)[3])
+
+    S = wrap(OffsetArray([SVector(1.0, 2.0), SVector(3.0, 4.0), SVector(5.0, 6.0)], offset))
+    S .= S .* 2
+    @test parent(S.u) == [[2.0, 4.0], [6.0, 8.0], [10.0, 12.0]]
+
+    # scalars stored directly in `u`
+    N1 = VectorOfArray{Float64, 1, OffsetVector{Float64, Vector{Float64}}}(OffsetArray([1.0, 2.0, 3.0], offset))
+    @test [N1[i] for i in 1:3] == [1.0, 2.0, 3.0]
+    N1[3] = 4.0
+    @test parent(N1.u) == [1.0, 2.0, 4.0]
+    @test_throws BoundsError N1[0]
+    @test_throws BoundsError N1[4]
+end
+
+@testset "Offset outer container, CartesianIndex longer than ndims(A)" begin
+    matrices = [[1.0 3.0; 2.0 4.0], [5.0 7.0; 6.0 8.0], [9.0 11.0; 10.0 12.0]]
+    A = VectorOfArray(OffsetArray(matrices, -1), (2, 3))
+    @test ndims(A) == 2
+    @test A[CartesianIndex(1, 2, 1)] == 3.0
+    @test A[CartesianIndex(1, 2, 3)] == 11.0
+    A[CartesianIndex(1, 2, 3)] = 50.0
+    @test matrices[3] == [9.0 50.0; 10.0 12.0]
+    for j in (0, 4)
+        @test_throws BoundsError A[CartesianIndex(1, 1, j)]
+        @test_throws BoundsError A[CartesianIndex(1, 1, j)] = 1.0
+    end
+end
+
+@testset "Offset StructArray outer container" begin
+    sa = StructArray{MVector{2, Float64}}((OffsetArray([1.0, 3.0, 5.0], -1), OffsetArray([2.0, 4.0, 6.0], -1)))
+    A = VectorOfArray(sa)
+    @test A[2, 3] == 6.0
+    A[2, 3] = 7.0
+    @test Array(A) == [1.0 3.0 5.0; 2.0 4.0 7.0]
 end
 
 @testset "Ragged row, range, and stack padding" begin

@@ -126,14 +126,15 @@ function Base.Array(
             <:AbstractVector,
         },
     }
-    if allequal(length.(VA.u))
-        return reduce(hcat, VA.u)
+    u = _columns(VA.u)
+    if allequal(length.(u))
+        return reduce(hcat, u)
     else
         # Ragged: zero-padded
         s = size(VA)
         result = zeros(T, s)
-        for j in 1:length(VA.u)
-            u_j = VA.u[j]
+        for j in 1:length(u)
+            u_j = u[j]
             for i in 1:length(u_j)
                 result[i, j] = u_j[i]
             end
@@ -166,7 +167,7 @@ function Base.Matrix(
             <:AbstractVector,
         },
     }
-    return reduce(hcat, VA.u)
+    return reduce(hcat, _columns(VA.u))
 end
 function Base.Matrix(
         VA::AbstractVectorOfArray{
@@ -193,7 +194,7 @@ function Base.Vector(
             <:AbstractVector,
         },
     }
-    return vec(reduce(hcat, VA.u))
+    return vec(reduce(hcat, _columns(VA.u)))
 end
 function Base.Vector(
         VA::AbstractVectorOfArray{
@@ -209,15 +210,16 @@ function Base.Vector(
     return VA.u
 end
 function Base.Array(VA::AbstractVectorOfArray{T, N}) where {T, N}
-    if allequal(size.(VA.u))
-        vecs = vec.(VA.u)
-        return Array(reshape(reduce(hcat, vecs), size(VA.u[1])..., length(VA.u)))
+    u = _columns(VA.u)
+    if allequal(size.(u))
+        vecs = vec.(u)
+        return Array(reshape(reduce(hcat, vecs), size(u[1])..., length(u)))
     else
         # Ragged: create zero-padded dense array
         s = size(VA)
         result = zeros(T, s)
-        for j in 1:length(VA.u)
-            u_j = VA.u[j]
+        for j in 1:length(u)
+            u_j = u[j]
             for ci in CartesianIndices(size(u_j))
                 result[ci, j] = u_j[ci]
             end
@@ -226,14 +228,15 @@ function Base.Array(VA::AbstractVectorOfArray{T, N}) where {T, N}
     end
 end
 function Base.Array{U}(VA::AbstractVectorOfArray{T, N}) where {U, T, N}
-    if allequal(size.(VA.u))
-        vecs = vec.(VA.u)
-        return Array{U}(reshape(reduce(hcat, vecs), size(VA.u[1])..., length(VA.u)))
+    u = _columns(VA.u)
+    if allequal(size.(u))
+        vecs = vec.(u)
+        return Array{U}(reshape(reduce(hcat, vecs), size(u[1])..., length(u)))
     else
         s = size(VA)
         result = zeros(U, s)
-        for j in 1:length(VA.u)
-            u_j = VA.u[j]
+        for j in 1:length(u)
+            u_j = u[j]
             for ci in CartesianIndices(size(u_j))
                 result[ci, j] = U(u_j[ci])
             end
@@ -598,12 +601,17 @@ end
 
 Base.IndexStyle(::Type{<:AbstractVectorOfArray}) = IndexCartesian()
 
+# The columns of an `AbstractVectorOfArray` are numbered `1:length(A.u)` whatever the axes
+# of `A.u` are. `_column_index(A.u, j)` is where column `j` is stored in `A.u`, and
+# `_columns(A.u)` is `A.u` itself if it is 1-based and a 1-based copy otherwise.
+@inline _column_index(u, j) = j + firstindex(u) - 1
+@inline _columns(u) = firstindex(u) == 1 ? u : u[begin:end]
 
 ## Linear indexing: convert to Cartesian and dispatch to the N-ary getindex
 Base.@propagate_inbounds function Base.getindex(A::AbstractVectorOfArray{T, N}, i::Int) where {T, N}
     @boundscheck checkbounds(A, i)
     if N == 1
-        return @inbounds A.u[i]
+        return @inbounds A.u[_column_index(A.u, i)]
     end
     return @inbounds A[CartesianIndices(size(A))[i]]
 end
@@ -611,7 +619,7 @@ end
 Base.@propagate_inbounds function Base.setindex!(A::AbstractVectorOfArray{T, N}, v, i::Int) where {T, N}
     @boundscheck checkbounds(A, i)
     if N == 1
-        A.u[i] = v
+        A.u[_column_index(A.u, i)] = v
         return v
     end
     ci = CartesianIndices(size(A))[i]
@@ -622,7 +630,7 @@ end
 Base.@propagate_inbounds function _getindex(
         A::AbstractVectorOfArray{T, N}, ::NotSymbolic, ::Colon, I::Int
     ) where {T, N}
-    u_col = A.u[I]
+    u_col = A.u[_column_index(A.u, I)]
     s = size(A)
     leading_size = Base.front(s)
     # If inner array matches the rectangular size, return directly
@@ -644,7 +652,7 @@ end
 Base.@propagate_inbounds function _getindex(
         A::AbstractDiffEqArray{T, N}, ::NotSymbolic, ::Colon, I::Int
     ) where {T, N}
-    u_col = A.u[I]
+    u_col = A.u[_column_index(A.u, I)]
     s = size(A)
     leading_size = Base.front(s)
     if size(u_col) == leading_size
@@ -678,9 +686,9 @@ function _stored_inbounds(u::AbstractVectorOfArray{T, N}, indices) where {T, N}
     if N > 1 && length(indices) == N
         cols = last(indices)
         if cols isa _ExplicitSliceIndex && !isempty(cols) &&
-                _within_stored(cols, length(u.u)) && checkbounds(Bool, u.u, cols)
+                _within_stored(cols, length(u.u))
             inner = Base.front(indices)
-            all(col -> _stored_inbounds(u.u[col], inner), cols) && return true
+            all(col -> _stored_inbounds(u.u[_column_index(u.u, col)], inner), cols) && return true
         end
     end
     return checkbounds(Bool, u, indices...)
@@ -716,7 +724,7 @@ end
 
 function _getindex_single_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     inner_I = Base.front(I)
-    u = A.u[last(I)]
+    u = A.u[_column_index(A.u, last(I))]
     if length(inner_I) == N - 1 && inner_I isa Tuple{Vararg{_ExplicitSliceIndex}} &&
             !_stored_inbounds(u, inner_I) && _can_pad_slice(u, N - 1)
         checkbounds(CartesianIndices(Base.front(size(A))), inner_I...)
@@ -728,7 +736,7 @@ end
 function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     inner_I = Base.front(I)
     cols = last(I)
-    states = A.u[cols]
+    states = _columns(A.u)[cols]
     if N >= 2 && length(inner_I) == N - 1 && cols isa Union{Colon, AbstractRange{Int}}
         if inner_I isa Tuple{Vararg{_ExplicitSliceIndex}}
             if cols isa AbstractRange{Int} && isempty(cols)
@@ -772,15 +780,16 @@ Base.@propagate_inbounds function _getindex(
         col_idxs = last(I)
         # Only preserve DiffEqArray type if all prefix indices are Colons (selecting whole inner arrays)
         if all(idx -> idx isa Colon, Base.front(I))
+            u = _columns(A.u)
             # For Colon, select all columns
             if col_idxs isa Colon
-                col_idxs = eachindex(A.u)
+                col_idxs = eachindex(u)
             end
             # For DiffEqArray, we need to preserve the time values and type
             # Create a vector of sliced arrays instead of stacking into higher-dim array
-            u_slice = [A.u[col][Base.front(I)...] for col in col_idxs]
+            u_slice = [u[col][Base.front(I)...] for col in col_idxs]
             # Return as DiffEqArray with sliced time values
-            return DiffEqArray(u_slice, A.t[col_idxs], parameter_values(A), symbolic_container(A))
+            return DiffEqArray(u_slice, _columns(A.t)[col_idxs], parameter_values(A), symbolic_container(A))
         else
             # Prefix indices are not all Colons - do the same as VectorOfArray
             # (stack the results into a higher-dimensional array)
@@ -794,7 +803,7 @@ Base.@propagate_inbounds function _getindex(
     ti = Tuple(ii)
     col = last(ti)
     inner_I = Base.front(ti)
-    u_col = VA.u[col]
+    u_col = VA.u[_column_index(VA.u, col)]
     # Return zero for indices outside ragged storage
     for d in 1:length(inner_I)
         if inner_I[d] > size(u_col, d)
@@ -809,14 +818,16 @@ Base.@propagate_inbounds function _getindex(
         A::AbstractVectorOfArray, ::NotSymbolic, ::Colon,
         I::Union{AbstractArray{Int}, AbstractArray{Bool}}
     )
-    return VectorOfArray(A.u[I])
+    return VectorOfArray(_columns(A.u)[I])
 end
 
 Base.@propagate_inbounds function _getindex(
         A::AbstractDiffEqArray, ::NotSymbolic, ::Colon,
         I::Union{AbstractArray{Int}, AbstractArray{Bool}}
     )
-    return DiffEqArray(A.u[I], A.t[I], parameter_values(A), symbolic_container(A))
+    return DiffEqArray(
+        _columns(A.u)[I], _columns(A.t)[I], parameter_values(A), symbolic_container(A)
+    )
 end
 
 struct ParameterIndexingError <: Exception
@@ -885,7 +896,7 @@ Base.@propagate_inbounds function Base.getindex(
     # Heterogeneous case: last element is column, rest are inner indices
     col = last(ti)
     inner_I = Base.front(ti)
-    u_col = A.u[col]
+    u_col = A.u[_column_index(A.u, col)]
     for d in 1:length(inner_I)
         if inner_I[d] > size(u_col, d)
             return zero(T)
@@ -903,7 +914,7 @@ Base.@propagate_inbounds function Base.setindex!(
     end
     col = last(ti)
     inner_I = Base.front(ti)
-    u_col = A.u[col]
+    u_col = A.u[_column_index(A.u, col)]
     for d in 1:length(inner_I)
         if inner_I[d] > size(u_col, d)
             iszero(x) && return x
@@ -962,7 +973,7 @@ Base.@propagate_inbounds function Base.setindex!(
         VA::AbstractVectorOfArray{T, N}, v,
         ::Colon, I::Int
     ) where {T, N}
-    return VA.u[I] = v
+    return VA.u[_column_index(VA.u, I)] = v
 end
 
 
@@ -978,7 +989,8 @@ Base.@propagate_inbounds function Base.setindex!(
         VA::AbstractVectorOfArray{T, N}, v,
         ::Colon, I::AbstractArray{Int}
     ) where {T, N}
-    return VA.u[I] = v
+    offset = firstindex(VA.u) - 1
+    return VA.u[iszero(offset) ? I : I .+ offset] = v
 end
 
 
@@ -987,7 +999,7 @@ Base.@propagate_inbounds function Base.setindex!(
         ::Colon
     ) where {T, N}
     for j in 1:length(VA.u)
-        VA.u[j][i] = v[j]
+        VA.u[_column_index(VA.u, j)][i] = v[j]
     end
     return v
 end
@@ -1025,7 +1037,7 @@ Base.@propagate_inbounds function Base.setindex!(
     ) where {T, N}
     col = I[end]
     inner_I = Base.front(I)
-    u_col = VA.u[col]
+    u_col = VA.u[_column_index(VA.u, col)]
     # Check if within ragged storage bounds
     for d in 1:length(inner_I)
         if inner_I[d] > size(u_col, d)
@@ -1057,11 +1069,10 @@ Base.@propagate_inbounds function Base.getindex(
     # must reject. N == 1 stores scalars in `u` directly (no inner array),
     # where `size(A)` is already O(1); skip the fast path there.
     # `A`'s column dimension is likewise 1-based over `length(u)` regardless
-    # of `u`'s own axes (e.g. an OffsetVector container): `1 <= col <=
-    # length(u)` matches that contract, and `checkbounds(Bool, u, col)` is
-    # still required since `u`'s own axes need not be `1:length(u)`.
-    if N > 1 && 1 <= col <= length(u) && checkbounds(Bool, u, col)
-        u_col = @inbounds u[col]
+    # of `u`'s own axes (e.g. an OffsetVector container), which `_column_index`
+    # translates to.
+    if N > 1 && 1 <= col <= length(u)
+        u_col = @inbounds u[_column_index(u, col)]
         in_inner_bounds = true
         for d in 1:(N - 1)
             if !(1 <= inner_I[d] <= size(u_col, d))
@@ -1074,7 +1085,7 @@ Base.@propagate_inbounds function Base.getindex(
         end
     end
     @boundscheck checkbounds(A, I...)
-    u_col = u[col]
+    u_col = u[_column_index(u, col)]
     # Return zero for indices outside ragged storage
     for d in 1:(N - 1)
         if inner_I[d] > size(u_col, d)
@@ -1201,14 +1212,15 @@ function Base.view(A::AbstractVectorOfArray, I::Vararg{Any, M}) where {M}
     # For heterogeneous arrays, use the actual axes of the specific selected inner array.
     if length(I) >= 1 && I[end] isa Int
         i = I[end]
-        @boundscheck checkbounds(A.u, i)
+        k = _column_index(A.u, i)
+        @boundscheck checkbounds(A.u, k)
         frontI = Base.front(I)
         # Normalize indices against the selected inner array's axes
-        frontJ = to_indices(A.u[i], frontI)
+        frontJ = to_indices(A.u[k], frontI)
         # Unalias indices and construct the full index tuple
         J = (map(j -> Base.unalias(A, j), frontJ)..., i)
         # Bounds check against the selected inner array to avoid relying on A's axes
-        @boundscheck checkbounds(Bool, A.u[i], frontJ...) || throw(BoundsError(A, I))
+        @boundscheck checkbounds(Bool, A.u[k], frontJ...) || throw(BoundsError(A, I))
         return SubArray(A, J)
     end
     J = map(i -> Base.unalias(A, i), to_indices(A, I))
@@ -1784,14 +1796,15 @@ for (type, N_expr) in [
             # Use dest.u[i] directly to get the actual inner array without
             # zero-padding (dest[:, i] zero-pads ragged arrays, causing
             # DimensionMismatch when the source inner array has a different size)
-            inner = dest.u[i]
+            k = _column_index(dest.u, i)
+            inner = dest.u[k]
             if inner isa AbstractArray
                 if ArrayInterface.ismutable(inner)
                     copyto!(inner, unpack_voa(bc, i))
                 else
                     unpacked = unpack_voa(bc, i)
                     arr_type = StaticArraysCore.similar_type(inner)
-                    dest.u[i] = if length(unpacked) == 1 && length(inner) == 1
+                    dest.u[k] = if length(unpacked) == 1 && length(inner) == 1
                         arr_type(unpacked[1])
                     elseif length(unpacked) == 1
                         fill(copy(unpacked), arr_type)
@@ -1800,7 +1813,7 @@ for (type, N_expr) in [
                     end
                 end
             else
-                dest.u[i] = copy(unpack_voa(bc, i))
+                dest.u[k] = copy(unpack_voa(bc, i))
             end
         end
         return dest
@@ -1853,7 +1866,7 @@ end
     return Broadcast.Broadcasted(bc.f, unpack_args_voa(i, bc.args))
 end
 unpack_voa(x, ::Any) = x
-unpack_voa(x::AbstractVectorOfArray, i) = x.u[i]
+unpack_voa(x::AbstractVectorOfArray, i) = x.u[_column_index(x.u, i)]
 function unpack_voa(x::AbstractArray{T, N}, i) where {T, N}
     return @view x[ntuple(x -> Colon(), N - 1)..., i]
 end
