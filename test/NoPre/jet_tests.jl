@@ -1,4 +1,5 @@
 using JET, Test, RecursiveArrayTools
+using AllocCheck: check_allocs
 
 # Get all reports first
 result = JET.report_package(RecursiveArrayTools; target_modules = (RecursiveArrayTools,))
@@ -16,3 +17,10 @@ end
 
 # Check if there are any non-filtered errors
 @test isempty(filtered_reports)
+
+@testset "Dense ArrayPartition chunk copy" begin
+    src = ArrayPartition([1.0, 2.0], [3.0, 4.0])
+    dest = ArrayPartition(zeros(3), zeros(1))
+    JET.@test_opt target_modules = (RecursiveArrayTools,) copyto!(dest, src)
+    @test isempty(check_allocs(RecursiveArrayTools._copy_partition_chunks!, typeof((dest.x, src.x))))
+end
