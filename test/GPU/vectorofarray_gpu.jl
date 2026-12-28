@@ -78,7 +78,11 @@ bc_va = Broadcast.instantiate(Broadcast.broadcasted(+, va1, va2))
 @test sum(bc_va; init = 0.0f0) == 36.0f0
 
 
-@testset "mixed-rank broadcasts use backend-native operands (matrix storage: $matrix_storage)" for matrix_storage in (false, true)
+struct TupleGPUVectorOfArray{T, N, A <: Tuple} <: AbstractVectorOfArray{T, N, A}
+    u::A
+end
+
+@testset "mixed-rank broadcasts use backend-native operands (storage: $storage)" for storage in (:vector, :matrix, :tuple)
     high_cpu = cat(
         reshape(Float32[1, 2, 3, 4], 2, 2),
         reshape(Float32[5, 6, 7, 8], 2, 2),
@@ -88,7 +92,14 @@ bc_va = Broadcast.instantiate(Broadcast.broadcasted(+, va1, va2))
     expected = high_cpu .+ low_cpu
     vm = VectorOfArray([cu(high_cpu[:, :, i]) for i in axes(high_cpu, 3)])
     slices = [cu(low_cpu[:, i]) for i in axes(low_cpu, 2)]
-    lower = VectorOfArray(matrix_storage ? reshape(slices, 1, :) : slices)
+    lower = if storage === :vector
+        VectorOfArray(slices)
+    elseif storage === :matrix
+        VectorOfArray(reshape(slices, 1, :))
+    else
+        tuple_slices = (slices[1], slices[2])
+        TupleGPUVectorOfArray{Float32, 2, typeof(tuple_slices)}(tuple_slices)
+    end
     bc = Broadcast.instantiate(Broadcast.broadcasted(+, vm, lower))
 
     @test sum(bc) == sum(expected)

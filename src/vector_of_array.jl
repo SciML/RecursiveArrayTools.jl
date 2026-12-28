@@ -1894,7 +1894,9 @@ prepare_voa_operand(x, rank) = x
     isconcretetype(slice_type) && !(slice_type <: GPUArraysCore.AnyGPUArray) && return x
     gpu_index = findfirst(u -> u isa GPUArraysCore.AnyGPUArray, x.u)
     isnothing(gpu_index) && return x
-    _needs_padded_stack(x.u, M - 1) || return stack(vec(x.u))
+    if !_needs_padded_stack(x.u, M - 1)
+        return x.u isa AbstractArray ? stack(vec(x.u)) : stack(x.u)
+    end
 
     padded = similar(x.u[gpu_index], T, size(x))
     fill!(padded, zero(T))
