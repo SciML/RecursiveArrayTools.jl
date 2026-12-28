@@ -327,6 +327,44 @@ emptyva = VectorOfArray(Array{Vector{Float64}}([]))
 emptyda = DiffEqArray(Array{Vector{Float64}}([]), Vector{Float64}())
 @test isempty(emptyda)
 
+@testset "Array conversion of multidimensional states" begin
+    for dims in ((2, 3), (2, 3, 4), (0, 3))
+        a = reshape(Float32.(1:prod(dims)), dims)
+        b = a .+ 10.0f0
+        expected = cat(a, b; dims = length(dims) + 1)
+        for va in (VectorOfArray([a, b]), DiffEqArray([a, b], [0.0, 1.0]))
+            actual = @inferred Array(va)
+            @test actual isa typeof(expected)
+            @test actual == expected
+            @test convert(Array, va) == expected
+            if !isempty(a)
+                actual[1] = -1.0f0
+                @test a[1] == 1.0f0
+            end
+        end
+    end
+
+    ragged = [Int16[1 2; 3 4], reshape(Int16[5, 6], 1, 2)]
+    padded = cat(ragged[1], Int16[5 6; 0 0]; dims = 3)
+    empty_states = Matrix{Float32}[]
+    mixed = AbstractMatrix[reshape(Int16[1, 2], 1, 2), Float32[3 4]]
+    promoted = cat(Float32[1 2], Float32[3 4]; dims = 3)
+    abstract_eltype = [Real[1 2], Real[3.0 4.0]]
+    for wrap in (VectorOfArray, u -> DiffEqArray(u, collect(eachindex(u))))
+        @test Array(wrap(ragged)) == padded
+        @test_throws ArgumentError Array(wrap(empty_states))
+        mixed_result = Array(wrap(mixed))
+        @test mixed_result == promoted
+        @test eltype(mixed_result) === Float32
+        @test eltype(Array(wrap(abstract_eltype))) === Real
+        @test Array(wrap(abstract_eltype)) == promoted
+
+        for u in ([view(ragged[1], :, :)], [SMatrix{2, 2}(ragged[1])])
+            @test Array(wrap(u)) == reshape(ragged[1], 2, 2, 1)
+        end
+    end
+end
+
 # map now works element-wise (AbstractArray behavior)
 # To map over inner arrays, use .u
 A = VectorOfArray(map(i -> rand(2, 4), 1:7))

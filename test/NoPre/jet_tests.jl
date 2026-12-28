@@ -1,5 +1,7 @@
 using JET, Test, RecursiveArrayTools
 
+JET.@test_opt target_modules = (RecursiveArrayTools,) Array(VectorOfArray([ones(Float32, 2, 2)]))
+
 # Get all reports first
 result = JET.report_package(RecursiveArrayTools; target_modules = (RecursiveArrayTools,))
 reports = JET.get_reports(result)
