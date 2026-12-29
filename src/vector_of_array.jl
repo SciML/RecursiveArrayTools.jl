@@ -1076,7 +1076,7 @@ Base.@propagate_inbounds function Base.getindex(
     # `A`'s column dimension is likewise 1-based over `length(u)` regardless
     # of `u`'s own axes (e.g. an OffsetVector container), which `_column_index`
     # translates to.
-    if N > 1 && 1 <= col <= length(u)
+    if N > 1 && 1 <= col <= length(u) && checkbounds(Bool, u, _column_index(u, col))
         u_col = @inbounds u[_column_index(u, col)]
         in_inner_bounds = true
         for d in 1:(N - 1)
