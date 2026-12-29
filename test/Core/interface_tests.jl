@@ -478,3 +478,22 @@ end
     nested_voa = VA[testva, testva]
     @test issparse(nested_voa) == false
 end
+
+@testset "_parentsmatch for AbstractVectorOfArray" begin
+    # A VectorOfArray's parent is its container of inner arrays, not a flat
+    # element array, so it must never report a matching parent with any other
+    # array. Otherwise Base parent-based fast paths would treat the container
+    # as flat storage. The VoA--VoA call must also be unambiguous.
+    testva = VA[[1, 2], [3, 4]]
+    testda = DiffEqArray([[1, 2], [3, 4]], [0.0, 1.0])
+    plain = [1 3; 2 4]
+    @test !Base._parentsmatch(testva, plain)
+    @test !Base._parentsmatch(plain, testva)
+    @test !Base._parentsmatch(testva, testva)
+    @test !Base._parentsmatch(testva, copy(testva))
+    @test !Base._parentsmatch(testda, plain)
+    @test !Base._parentsmatch(plain, testda)
+    @test !Base._parentsmatch(testda, testva)
+    @test !Base._parentsmatch(testva, testva.u)
+    @test !Base._parentsmatch(testva.u, testva)
+end
