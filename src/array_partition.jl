@@ -822,6 +822,68 @@ function LinearAlgebra._swap_rows!(B::ArrayPartition, i::Integer, j::Integer)
     return B
 end
 
+# Level-1 operations. The generic LinearAlgebra methods index the whole ArrayPartition, which
+# searches for the partition on every access, so run them on one partition at a time.
+# `@invoke` keeps their arithmetic and element order, which BLAS methods do not share.
+# Only `Array` partitions: other arrays may iterate `eachindex` in another order than their
+# linear indices. Only `Number` coefficients: an array could alias the destination.
+const ArrayPartitionOfArrays = ArrayPartition{<:Any, <:Tuple{Array, Vararg{Array}}}
+
+@inline function _foreach_partition(f::F, A::ArrayPartition, Bs::ArrayPartition...) where {F}
+    if _homog_ap(A) && _homog_ap_args(Bs)
+        for i in 1:npartitions(A)
+            f(A.x[i], map(B -> B.x[i], Bs)...)
+        end
+    else
+        # `map` keeps each partition's type known. Without `@noinline`, every partition would
+        # compile its own copy of the loop in `f`, even where the types repeat.
+        map((parts...) -> (@noinline f(parts...); nothing), A.x, map(B -> B.x, Bs)...)
+    end
+    return nothing
+end
+
+@inline function _same_partition_lengths(x::ArrayPartition, y::ArrayPartition)
+    npartitions(x) == npartitions(y) || return false
+    if _homog_ap(x) && _homog_ap(y)
+        return all(i -> length(x.x[i]) == length(y.x[i]), 1:npartitions(x))
+    end
+    return map(length, x.x) == map(length, y.x)
+end
+
+function LinearAlgebra.axpy!(
+        α::Number, x::ArrayPartitionOfArrays, y::ArrayPartitionOfArrays
+    )
+    if !_same_partition_lengths(x, y)
+        return @noinline @invoke LinearAlgebra.axpy!(α::Any, x::AbstractArray, y::AbstractArray)
+    end
+    _foreach_partition(x, y) do xi, yi
+        @invoke LinearAlgebra.axpy!(α::Any, xi::AbstractArray, yi::AbstractArray)
+    end
+    return y
+end
+
+function LinearAlgebra.axpby!(
+        α::Number, x::ArrayPartitionOfArrays, β::Number, y::ArrayPartitionOfArrays
+    )
+    if !_same_partition_lengths(x, y)
+        return @noinline @invoke LinearAlgebra.axpby!(α::Any, x::AbstractArray, β::Any, y::AbstractArray)
+    end
+    _foreach_partition(x, y) do xi, yi
+        @invoke LinearAlgebra.axpby!(α::Any, xi::AbstractArray, β::Any, yi::AbstractArray)
+    end
+    return y
+end
+
+function LinearAlgebra.rmul!(X::ArrayPartitionOfArrays, s::Number)
+    _foreach_partition(Xi -> @invoke(LinearAlgebra.rmul!(Xi::AbstractArray, s::Number)), X)
+    return X
+end
+
+function LinearAlgebra.lmul!(s::Number, X::ArrayPartitionOfArrays)
+    _foreach_partition(Xi -> @invoke(LinearAlgebra.lmul!(s::Number, Xi::AbstractArray)), X)
+    return X
+end
+
 # linalg mul! overloads for ArrayPartition
 function LinearAlgebra.mul!(C::ArrayPartition, A::ArrayPartition, B::AbstractArray)
     if length(C.x) != length(A.x)
