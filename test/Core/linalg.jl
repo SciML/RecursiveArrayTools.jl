@@ -78,6 +78,13 @@ const SCALED = Float64[]
 Base.:*(a::LoggedNumber, b::Float64) = (push!(SCALED, a.value); LoggedNumber(a.value * b))
 Base.:+(a::LoggedNumber, b::LoggedNumber) = LoggedNumber(a.value + b.value)
 
+# A coefficient that reads the destination.
+struct ScalarRef <: Number
+    v::Vector{Float64}
+end
+Base.iszero(s::ScalarRef) = iszero(s.v[1])
+Base.:*(x::Float64, s::ScalarRef) = x * s.v[1]
+
 # `eachindex` runs against the linear indices.
 struct ReversedIndices{T} <: AbstractVector{T}
     data::Vector{T}
@@ -215,6 +222,25 @@ Base.eachindex(v::ReversedIndices) = length(v.data):-1:1
             op!(view(y.x[1], :), x, y)
             @test isequal(collect(y), [0.0, NaN])
         end
+    end
+
+    @testset "coefficient reads the destination" begin
+        for op! in ((α, x, y) -> axpy!(α, x, y), (α, x, y) -> axpby!(α, x, 1.0, y))
+            x = ArrayPartition([-1.0], [Inf])
+            y = ArrayPartition([1.0], [2.0])
+            # Zero is checked once, before any update, so `Inf * 0` is still added.
+            op!(ScalarRef(y.x[1]), x, y)
+            @test isequal(collect(y), [0.0, NaN])
+        end
+    end
+
+    @testset "non-isbits coefficients" begin
+        make() = (
+            ArrayPartition(v(3), reshape(v(4), 2, 2)),
+            ArrayPartition(big.(v(3, 9)), reshape(v(4, 2), 2, 2)),
+        )
+        test_matches_elementwise(make, big"0.7", big"0.3")
+        test_matches_elementwise(make, big"0.0", big"0.0")
     end
 
     @testset "errors" begin

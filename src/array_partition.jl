@@ -826,7 +826,8 @@ end
 # searches for the partition on every access, so run them on one partition at a time.
 # `@invoke` keeps their arithmetic and element order, which BLAS methods do not share.
 # Only `Array` partitions: other arrays may iterate `eachindex` in another order than their
-# linear indices. Only `Number` coefficients: an array could alias the destination.
+# linear indices. Only isbits `Number` coefficients: an array, or a number holding a reference,
+# could read the destination, and the generic methods check for a zero coefficient only once.
 const ArrayPartitionOfArrays = ArrayPartition{<:Any, <:Tuple{Array, Vararg{Array}}}
 
 @inline function _foreach_partition(f::F, A::ArrayPartition, Bs::ArrayPartition...) where {F}
@@ -853,7 +854,7 @@ end
 function LinearAlgebra.axpy!(
         α::Number, x::ArrayPartitionOfArrays, y::ArrayPartitionOfArrays
     )
-    if !_same_partition_lengths(x, y)
+    if !(isbits(α) && _same_partition_lengths(x, y))
         return @noinline @invoke LinearAlgebra.axpy!(α::Any, x::AbstractArray, y::AbstractArray)
     end
     _foreach_partition(x, y) do xi, yi
@@ -865,7 +866,7 @@ end
 function LinearAlgebra.axpby!(
         α::Number, x::ArrayPartitionOfArrays, β::Number, y::ArrayPartitionOfArrays
     )
-    if !_same_partition_lengths(x, y)
+    if !(isbits(α) && isbits(β) && _same_partition_lengths(x, y))
         return @noinline @invoke LinearAlgebra.axpby!(α::Any, x::AbstractArray, β::Any, y::AbstractArray)
     end
     _foreach_partition(x, y) do xi, yi
@@ -875,11 +876,13 @@ function LinearAlgebra.axpby!(
 end
 
 function LinearAlgebra.rmul!(X::ArrayPartitionOfArrays, s::Number)
+    isbits(s) || return @noinline @invoke LinearAlgebra.rmul!(X::AbstractArray, s::Number)
     _foreach_partition(Xi -> @invoke(LinearAlgebra.rmul!(Xi::AbstractArray, s::Number)), X)
     return X
 end
 
 function LinearAlgebra.lmul!(s::Number, X::ArrayPartitionOfArrays)
+    isbits(s) || return @noinline @invoke LinearAlgebra.lmul!(s::Number, X::AbstractArray)
     _foreach_partition(Xi -> @invoke(LinearAlgebra.lmul!(s::Number, Xi::AbstractArray)), X)
     return X
 end
