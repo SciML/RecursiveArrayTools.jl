@@ -1,6 +1,7 @@
 using RecursiveArrayTools, StaticArrays, Test
 using RecursiveArrayToolsShorthandConstructors
 using FastBroadcast
+using OffsetArrays
 using OhMyThreads
 using Polyester
 using SymbolicIndexingInterface: SymbolCache
@@ -422,6 +423,17 @@ end
     v_large = VectorOfArray([SVector(0.0, 0.0, 0.0) for _ in 1:100])
     @.. thread = true v_large = u_large * 2.0
     @test all(x -> x == SVector(2.0, 2.0, 2.0), v_large.u)
+end
+
+@testset "@.. into an offset outer container of SArrays" begin
+    # a plain matrix source takes the FastBroadcast extension loops
+    src = [1.0 3.0 5.0; 2.0 4.0 6.0]
+    dest() = VectorOfArray(OffsetArray([zero(SVector{2, Float64}) for _ in 1:3], -1))
+    serial, threaded = dest(), dest()
+    @.. serial = 2.0 * src
+    @test parent(serial.u) == [[2.0, 4.0], [6.0, 8.0], [10.0, 12.0]]
+    @.. thread = true threaded = 2.0 * src
+    @test parent(threaded.u) == [[2.0, 4.0], [6.0, 8.0], [10.0, 12.0]]
 end
 
 struct ImmutableVectorOfArray{T, N, A} <: AbstractVectorOfArray{T, N, A}

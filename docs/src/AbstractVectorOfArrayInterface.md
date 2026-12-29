@@ -5,7 +5,8 @@ collection of inner arrays. A concrete subtype must also satisfy the relevant
 `AbstractArray` interface: provide `size`, `getindex`, and `setindex!` when the
 storage is mutable, and use an indexable `u` field for the inner arrays. The last
 index selects an entry of `u`; `A[:, j]` must agree with `A.u[j]` for vector-valued
-inner arrays. Rectangular implementations may expose the ordinary array shape,
+inner arrays. Columns are numbered from 1 by position, so if `u` has offset axes,
+column `j` is its `j`-th entry rather than `A.u[j]`. Rectangular implementations may expose the ordinary array shape,
 while ragged input uses the maximum shape with zero values outside each inner
 array's stored bounds.
 
