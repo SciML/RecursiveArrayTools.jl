@@ -1103,7 +1103,7 @@ Base.@propagate_inbounds function Base.getindex(
 end
 
 function Base.:(==)(A::AbstractVectorOfArray, B::AbstractVectorOfArray)
-    return A.u == B.u
+    return _columns(A.u) == _columns(B.u)
 end
 # Comparison with plain arrays uses AbstractArray element-wise comparison via default
 
@@ -1783,13 +1783,12 @@ end
             copy(unpack_voa(bc, i))
         end
     end
-    # `u` is 1-based and may have a new eltype; `parent`'s type would undo both
-    firstindex(parent) == 1 || return VectorOfArray(u)
     return VectorOfArray(rewrap(parent, u))
 end
 
 rewrap(::Array, u) = u
-rewrap(parent, u) = convert(typeof(parent), u)
+# An offset `parent`'s type would undo the 1-based axes and the eltype of a broadcast's `u`
+rewrap(parent, u) = firstindex(parent) == firstindex(u) ? convert(typeof(parent), u) : u
 
 for (type, N_expr) in [
         (Broadcast.Broadcasted{<:VectorOfArrayStyle}, :(narrays(bc))),

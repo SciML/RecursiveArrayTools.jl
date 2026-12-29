@@ -569,6 +569,10 @@ end
     end
 
     A = offset_outer(rectangular)
+    @test A == A[:, :] == A .+ 0 == wrap(rectangular)
+    @test wrap(rectangular) == A
+    @test A != A .+ 1
+    @test A != A[:, 1:2]
     @test view(A, :, 3) == [5.0, 6.0]
     @test A[:, [true, false, true]].u == rectangular[[1, 3]]
     @test A[:, [3, 1]].u == rectangular[[3, 1]]
@@ -581,6 +585,7 @@ end
         both_offset = DiffEqArray(A.u, OffsetArray([0.1, 0.2, 0.3], offset))
         @test both_offset[:, 2:3].t == [0.2, 0.3]
         @test both_offset[:, :].t == [0.1, 0.2, 0.3]
+        @test both_offset[:, :] == both_offset == both_offset .+ 0
     end
     A[:, 1] = [10.0, 20.0]
     A[:, 2:3] = [[30.0, 40.0], [50.0, 60.0]]
@@ -679,6 +684,10 @@ end
     @test A[2, 3] == 6.0
     A[2, 3] = 7.0
     @test Array(A) == [1.0 3.0 5.0; 2.0 4.0 7.0]
+    B = A .+ 1
+    @test B.u isa StructArray
+    @test Array(B) == [2.0 4.0 6.0; 3.0 5.0 8.0]
+    @test eltype(A .> 1) == Bool
 end
 
 @testset "Ragged row, range, and stack padding" begin
