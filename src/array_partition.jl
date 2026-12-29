@@ -826,9 +826,14 @@ end
 # searches for the partition on every access, so run them on one partition at a time.
 # `@invoke` keeps their arithmetic and element order, which BLAS methods do not share.
 # Only `Array` partitions: other arrays may iterate `eachindex` in another order than their
-# linear indices. Only isbits `Number` coefficients: an array, or a number holding a reference,
-# could read the destination, and the generic methods check for a zero coefficient only once.
+# linear indices. Only plain value coefficients: anything else (even an isbits type holding a
+# pointer) could read the destination, and the generic methods check for zero only once.
 const ArrayPartitionOfArrays = ArrayPartition{<:Any, <:Tuple{Array, Vararg{Array}}}
+
+const _ValueCoefficient = Union{
+    Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64,
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+}
 
 @inline function _foreach_partition(f::F, A::ArrayPartition, Bs::ArrayPartition...) where {F}
     if _homog_ap(A) && _homog_ap_args(Bs)
@@ -854,7 +859,7 @@ end
 function LinearAlgebra.axpy!(
         α::Number, x::ArrayPartitionOfArrays, y::ArrayPartitionOfArrays
     )
-    if !(isbits(α) && _same_partition_lengths(x, y))
+    if !(α isa _ValueCoefficient && _same_partition_lengths(x, y))
         return @noinline @invoke LinearAlgebra.axpy!(α::Any, x::AbstractArray, y::AbstractArray)
     end
     _foreach_partition(x, y) do xi, yi
@@ -866,7 +871,7 @@ end
 function LinearAlgebra.axpby!(
         α::Number, x::ArrayPartitionOfArrays, β::Number, y::ArrayPartitionOfArrays
     )
-    if !(isbits(α) && isbits(β) && _same_partition_lengths(x, y))
+    if !(α isa _ValueCoefficient && β isa _ValueCoefficient && _same_partition_lengths(x, y))
         return @noinline @invoke LinearAlgebra.axpby!(α::Any, x::AbstractArray, β::Any, y::AbstractArray)
     end
     _foreach_partition(x, y) do xi, yi
@@ -876,13 +881,13 @@ function LinearAlgebra.axpby!(
 end
 
 function LinearAlgebra.rmul!(X::ArrayPartitionOfArrays, s::Number)
-    isbits(s) || return @noinline @invoke LinearAlgebra.rmul!(X::AbstractArray, s::Number)
+    s isa _ValueCoefficient || return @noinline @invoke LinearAlgebra.rmul!(X::AbstractArray, s::Number)
     _foreach_partition(Xi -> @invoke(LinearAlgebra.rmul!(Xi::AbstractArray, s::Number)), X)
     return X
 end
 
 function LinearAlgebra.lmul!(s::Number, X::ArrayPartitionOfArrays)
-    isbits(s) || return @noinline @invoke LinearAlgebra.lmul!(s::Number, X::AbstractArray)
+    s isa _ValueCoefficient || return @noinline @invoke LinearAlgebra.lmul!(s::Number, X::AbstractArray)
     _foreach_partition(Xi -> @invoke(LinearAlgebra.lmul!(s::Number, Xi::AbstractArray)), X)
     return X
 end

@@ -1,6 +1,7 @@
 using RecursiveArrayTools, Test, Random
 using RecursiveArrayToolsShorthandConstructors
 using LinearAlgebra, ArrayInterface
+using ForwardDiff
 
 n, m = 5, 6
 bb = rand(n), rand(m)
@@ -84,6 +85,13 @@ struct ScalarRef <: Number
 end
 Base.iszero(s::ScalarRef) = iszero(s.v[1])
 Base.:*(x::Float64, s::ScalarRef) = x * s.v[1]
+
+# The same through a pointer, so the type is `isbits`.
+struct ScalarPtr <: Number
+    p::Ptr{Float64}
+end
+Base.iszero(s::ScalarPtr) = iszero(unsafe_load(s.p))
+Base.:*(x::Float64, s::ScalarPtr) = x * unsafe_load(s.p)
 
 # `eachindex` runs against the linear indices.
 struct ReversedIndices{T} <: AbstractVector{T}
@@ -231,16 +239,36 @@ Base.eachindex(v::ReversedIndices) = length(v.data):-1:1
             # Zero is checked once, before any update, so `Inf * 0` is still added.
             op!(ScalarRef(y.x[1]), x, y)
             @test isequal(collect(y), [0.0, NaN])
+
+            y = ArrayPartition([1.0], [2.0])
+            a = y.x[1]
+            GC.@preserve a op!(ScalarPtr(pointer(a)), x, y)
+            @test isequal(collect(y), [0.0, NaN])
         end
     end
 
-    @testset "non-isbits coefficients" begin
+    @testset "coefficient type $(typeof(α))" for (α, β) in (
+            (0.7, 0.3), (0.7f0, 0.3f0), (Float16(0.5), Float16(2)), (2, 3), (true, false),
+            (UInt8(2), Int128(3)), (big"0.7", big"0.3"), (big"0.0", big"0.0"), (big(2), big(3)),
+            (ForwardDiff.Dual(0.7, 1.0), ForwardDiff.Dual(0.3, 2.0)),
+        )
+        # The destination element type has to hold the coefficient.
+        T = promote_type(Float64, typeof(α))
         make() = (
             ArrayPartition(v(3), reshape(v(4), 2, 2)),
-            ArrayPartition(big.(v(3, 9)), reshape(v(4, 2), 2, 2)),
+            ArrayPartition(T.(v(3, 9)), reshape(T.(v(4, 2)), 2, 2)),
         )
-        test_matches_elementwise(make, big"0.7", big"0.3")
-        test_matches_elementwise(make, big"0.0", big"0.0")
+        test_matches_elementwise(make, α, β)
+    end
+
+    @testset "coefficient type $(typeof(α))" for (α, β) in (
+            (0.7 + 0.2im, 0.3 - 0.1im), (0.7f0 + 0.2f0im, 0.3f0 + 0.0f0im),
+        )
+        make() = (
+            ArrayPartition(complex.(v(3), v(3, 4)), complex.(v(2))),
+            ArrayPartition(complex.(v(3, 9)), complex.(v(2, 5), v(2))),
+        )
+        test_matches_elementwise(make, α, β)
     end
 
     @testset "errors" begin
@@ -281,5 +309,26 @@ Base.eachindex(v::ReversedIndices) = length(v.data):-1:1
         y = copy(x)
         allocations(x, y)
         @test allocations(x, y) == 0
+    end
+
+    # Indexing mixed partitions allocates in the generic methods, so this tells the paths apart.
+    @testset "value coefficients run per partition: $(typeof(α))" for α in (
+            0.5, 0.5f0, Float16(0.5), 1, true, UInt8(1), 1.0 + 0.0im, 1.0f0 + 0.0f0im,
+        )
+        x = ArrayPartition(
+            complex.(v(10)), complex.(reshape(v(4), 2, 2)), ComplexF32.(v(3)),
+            complex.(reshape(v(2), 1, 2, 1)),
+        )
+        function level1!(α, x, y)
+            axpy!(α, x, y)
+            axpby!(α, x, α, y)
+            rmul!(y, α)
+            lmul!(α, y)
+            return nothing
+        end
+        allocations(α, x, y) = @allocated level1!(α, x, y)
+        y = copy(x)
+        allocations(α, x, y)
+        @test allocations(α, x, y) == 0
     end
 end
