@@ -127,6 +127,8 @@ module RecursiveArrayTools
     """
     abstract type AbstractVectorOfArray{T, N, A} <: AbstractArray{T, N} end
 
+    Base._parentsmatch(::AbstractArray, ::AbstractVectorOfArray) = false
+
     """
         AbstractDiffEqArray{T, N, A} <: AbstractVectorOfArray{T, N, A}
 
