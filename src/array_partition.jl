@@ -284,16 +284,65 @@ function Base.copyto!(A::ArrayPartition, src::ArrayPartition)
     if size.(A.x) == size.(src.x)
         map(copyto!, A.x, src.x)
     else
-        cnt = 0
-        for i in eachindex(A.x)
-            x = A.x[i]
-            for k in eachindex(x)
-                cnt += 1
-                x[k] = src[cnt]
+        if _partition_mightalias(A, src)
+            # A write to one partition can overwrite a later source chunk.
+            src = copy(src)
+        end
+        if A.x isa Tuple{Vararg{Array}} && src.x isa Tuple{Vararg{Array}}
+            _copy_partition_chunks!(A.x, src.x)
+        else
+            cnt = 0
+            for x in A.x
+                for k in eachindex(x)
+                    cnt += 1
+                    x[k] = src[cnt]
+                end
             end
         end
     end
     return A
+end
+
+function _partition_mightalias(dest, src)
+    if dest isa ArrayPartition
+        for d in dest.x
+            _partition_mightalias(d, src) && return true
+        end
+        return false
+    elseif src isa ArrayPartition
+        for s in src.x
+            _partition_mightalias(dest, s) && return true
+        end
+        return false
+    end
+    return Base.mightalias(dest, src)
+end
+
+function _copy_partition_chunks!(dest, src)
+    sidx, soff = 1, 1
+    for d in dest
+        doff = 1
+        while doff <= length(d)
+            s = src[sidx]
+            if soff > length(s)
+                sidx += 1
+                soff = 1
+                continue
+            end
+            n = min(length(d) - doff, length(s) - soff) + 1
+            if isbitstype(eltype(s))
+                copyto!(d, doff, s, soff, n)
+            else
+                # Reading each element preserves UndefRefError for unassigned slots.
+                for i in 0:(n - 1)
+                    d[doff + i] = s[soff + i]
+                end
+            end
+            doff += n
+            soff += n
+        end
+    end
+    return nothing
 end
 
 function Base.copyto!(
