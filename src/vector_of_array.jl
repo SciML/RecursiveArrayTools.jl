@@ -209,21 +209,24 @@ function Base.Vector(
     return VA.u
 end
 function Base.Array(VA::AbstractVectorOfArray{T, N}) where {T, N}
-    if allequal(size.(VA.u))
-        vecs = vec.(VA.u)
-        return Array(reshape(reduce(hcat, vecs), size(VA.u[1])..., length(VA.u)))
-    else
-        # Ragged: create zero-padded dense array
-        s = size(VA)
-        result = zeros(T, s)
-        for j in 1:length(VA.u)
-            u_j = VA.u[j]
-            for ci in CartesianIndices(size(u_j))
-                result[ci, j] = u_j[ci]
-            end
-        end
-        return result
+    u = VA.u
+    if N >= 3 && isconcretetype(T) && u isa Vector{Array{T, N - 1}}
+        allequal(size(x) for x in u) && return stack(u)
+    elseif allequal(size.(u))
+        vecs = vec.(u)
+        return Array(reshape(reduce(hcat, vecs), size(u[1])..., length(u)))
     end
+
+    # Ragged: create zero-padded dense array
+    s = size(VA)
+    result = zeros(T, s)
+    for j in 1:length(u)
+        u_j = u[j]
+        for ci in CartesianIndices(size(u_j))
+            result[ci, j] = u_j[ci]
+        end
+    end
+    return result
 end
 function Base.Array{U}(VA::AbstractVectorOfArray{T, N}) where {U, T, N}
     if allequal(size.(VA.u))
