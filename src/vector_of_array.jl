@@ -210,7 +210,7 @@ function Base.Vector(
 end
 function Base.Array(VA::AbstractVectorOfArray{T, N}) where {T, N}
     u = VA.u
-    if N >= 3 && isconcretetype(T) && u isa Vector{Array{T, N - 1}} && !isempty(u)
+    if N >= 3 && isconcretetype(T) && u isa Vector{Array{T, N - 1}}
         allequal(size(x) for x in u) && return stack(u)
     elseif allequal(size.(u))
         vecs = vec.(u)
