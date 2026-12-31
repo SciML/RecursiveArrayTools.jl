@@ -56,6 +56,15 @@ using PrecompileTools: @compile_workload, @setup_workload
         # similar for ArrayPartition
         _ = similar(ap)
 
+        # level-1 linear algebra for ArrayPartition, with one and with two partition types
+        for x in (ap, ArrayPartition([1.0, 2.0], [3.0 4.0]))
+            y = copy(x)
+            LinearAlgebra.axpy!(0.5, x, y)
+            LinearAlgebra.axpby!(0.5, x, 0.5, y)
+            LinearAlgebra.rmul!(y, 0.5)
+            LinearAlgebra.lmul!(0.5, y)
+        end
+
         # recursive operations
         _ = recursive_mean(ap)
         _ = recursivecopy(ap)
