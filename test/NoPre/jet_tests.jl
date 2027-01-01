@@ -1,6 +1,10 @@
 using JET, Test, RecursiveArrayTools
 using AllocCheck: check_allocs
 
+let u = [ArrayPartition(ones(Float32, 2), ones(Float32, 3))]
+    JET.@test_opt target_modules = (RecursiveArrayTools,) Array(first(u))
+    JET.@test_opt target_modules = (RecursiveArrayTools,) Array(VectorOfArray(u))
+end
 JET.@test_opt target_modules = (RecursiveArrayTools,) Array(VectorOfArray([ones(Float32, 2, 2)]))
 
 # Get all reports first

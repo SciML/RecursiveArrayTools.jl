@@ -110,7 +110,17 @@ Base.zero(A::ArrayPartition, dims::NTuple{N, Int}) where {N} = zero(A)
 
 ## Array
 
-Base.Array(A::ArrayPartition) = reduce(vcat, Array.(A.x))
+@inline function _can_copy_dense_vectors(A::ArrayPartition{T, S}) where {T, S}
+    return isconcretetype(T) && S <: Tuple{Vector{T}, Vararg{Vector{T}}}
+end
+
+function Base.Array(A::ArrayPartition{T}) where {T}
+    if _can_copy_dense_vectors(A)
+        return copyto!(Vector{T}(undef, length(A)), A)
+    end
+    return reduce(vcat, Array.(A.x))
+end
+
 function Base.Array(
         VA::AbstractVectorOfArray{
             T,
@@ -123,7 +133,22 @@ function Base.Array(
             <:ArrayPartition,
         },
     }
-    return reduce(hcat, Array.(VA.u))
+    u = VA.u
+    if u isa Vector && isconcretetype(eltype(u)) && !isempty(u) &&
+            first(u) isa ArrayPartition{T} && _can_copy_dense_vectors(first(u))
+        n = length(first(u))
+        if all(x -> length(x) == n, u)
+            result = Matrix{T}(undef, n, length(u))
+            offset = 1
+            for state in u, p in state.x
+                m = length(p)
+                copyto!(result, offset, p, 1, m)
+                offset += m
+            end
+            return result
+        end
+    end
+    return reduce(hcat, Array.(u))
 end
 
 ## ones
