@@ -103,6 +103,15 @@ end
     end
 end
 
+@testset "Array conversion of matrix states" begin
+    a = reshape(Float64.(1:4), 2, 2)
+    for wrap in (VectorOfArray, u -> DiffEqArray(u, 1:2))
+        f(x) = sum(abs2, Array(wrap([x, 2x])))
+        @test ForwardDiff.gradient(f, a) == 10a
+        @test Zygote.gradient(f, a)[1] == 10a
+    end
+end
+
 voa = RecursiveArrayTools.VectorOfArray(fill(rand(3), 3))
 voa_gs, = Zygote.gradient(voa) do x
     sum(sum.(x.u))
