@@ -30,3 +30,11 @@ end
     JET.@test_opt target_modules = (RecursiveArrayTools,) copyto!(dest, src)
     @test isempty(check_allocs(RecursiveArrayTools._copy_partition_chunks!, typeof((dest.x, src.x))))
 end
+
+@testset "Dense component slice inference" begin
+    u = [[1.0, 2.0], [3.0, 4.0]]
+    va = VectorOfArray(u)
+    da = DiffEqArray(u, 1:2)
+    JET.@test_opt target_modules = (RecursiveArrayTools,) va[1, :]
+    JET.@test_opt target_modules = (RecursiveArrayTools,) da[1, :]
+end

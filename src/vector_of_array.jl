@@ -731,6 +731,20 @@ end
 function _getindex_multi_col(A::AbstractVectorOfArray{T, N}, I) where {T, N}
     inner_I = Base.front(I)
     cols = last(I)
+    if N == 2 && inner_I isa Tuple{Int} && T <: Number && isconcretetype(T) &&
+            A.u isa Vector{Vector{T}} &&
+            cols isa Union{Colon, UnitRange{Int}, Base.OneTo{Int}, Vector{Int}}
+        u = A.u
+        selected = cols isa Colon ? eachindex(u) : cols
+        i = only(inner_I)
+        if i >= 1 && !isempty(selected) && checkbounds(Bool, u, selected) &&
+                isassigned(u, first(selected))
+            n = length(u[first(selected)])
+            if i <= n && all(j -> isassigned(u, j) && length(u[j]) == n, selected)
+                return stack(j -> u[j][i], selected)
+            end
+        end
+    end
     states = A.u[cols]
     if N >= 2 && length(inner_I) == N - 1 && cols isa Union{Colon, AbstractRange{Int}}
         if inner_I isa Tuple{Vararg{_ExplicitSliceIndex}}
